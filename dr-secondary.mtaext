@@ -4,12 +4,13 @@
 # - pairs the HDI container btp-bookshop-db with the primary HDI instance
 # - keeps srv and approuter stopped until failover (cf start after promotion)
 #
-# Replace <primary-hdi-service-instance-id> with the GUID of btp-bookshop-db in
+# Copy this file to dr-secondary.local.mtaext (git-ignored) and replace
+# <primary-hdi-service-instance-id> there with the GUID of btp-bookshop-db in
 # the current primary subaccount (cf service btp-bookshop-db --guid) before
 # deploying. It changes after every failover / re-protection.
 #
 # Deploy without the db-deployer (content is replicated from the primary):
-#   cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.mtaext --no-start \
+#   cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
 #     -m btp-bookshop-srv -m btp-bookshop
 _schema-version: "3.3"
 ID: btp-bookshop.dr-secondary

@@ -141,7 +141,7 @@ Compared with the primary, the secondary deployment differs in three ways [R1]:
 2. **Don't deploy `btp-bookshop-db-deployer`.** The content is already replicated, and the deployer would try to write to the read-only replica.
 3. **Keep the apps stopped**, to avoid unintended activation.
 
-The DR-specific settings are in the MTA extension descriptor [`dr-secondary.mtaext`](../dr-secondary.mtaext) at the repo root. Before deploying, replace `<primary-hdi-service-instance-id>` with the GUID of `btp-bookshop-db` in the current primary subaccount. Don't commit the real GUID, because it changes with every failover and re-protection:
+The DR-specific settings are in the MTA extension descriptor [`dr-secondary.mtaext`](../dr-secondary.mtaext) at the repo root. Before deploying, replace `<primary-hdi-service-instance-id>` with the GUID of `btp-bookshop-db` in the current primary subaccount. Don't commit the real GUID, because it changes with every failover and re-protection. Fill in a git-ignored copy instead (`sed 's/<primary-hdi-service-instance-id>/<guid>/' dr-secondary.mtaext > dr-secondary.local.mtaext`) and pass that to `cf deploy -e`:
 
 ```yaml
 _schema-version: "3.3"
@@ -169,7 +169,7 @@ Deploy only the srv and approuter modules. 🔶 validate: check that the selecte
 
 ```sh
 npm run build                                    # same mtar as the primary
-cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.mtaext --no-start \
+cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
   -m btp-bookshop-srv -m btp-bookshop
 cf service btp-bookshop-db --params              # dr_setup.dr_status: MultiRegionFailoverReady = True
 cf apps                                          # btp-bookshop, btp-bookshop-srv: stopped; no db-deployer
@@ -310,9 +310,9 @@ So **you can reuse the previous primary region and subaccount, but not its datab
    ```
    Then map it to the eu10 space and set allowed connections (eu10 and third-region IPs).
 
-6. **Redeploy the app in eu10 as the secondary.** Use §4.5 with `<eu13-btp-bookshop-db-guid>` in `dr-secondary.mtaext`, `--no-start`, and without the db-deployer:
+6. **Redeploy the app in eu10 as the secondary.** Use §4.5 with `<eu13-btp-bookshop-db-guid>` in `dr-secondary.local.mtaext`, `--no-start`, and without the db-deployer:
    ```sh
-   cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.mtaext --no-start \
+   cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
      -m btp-bookshop-srv -m btp-bookshop
    cf stop btp-bookshop; cf stop btp-bookshop-srv   # no-start doesn't stop apps that are already running
    cf service btp-bookshop-db --params              # MultiRegionFailoverReady = True
@@ -426,7 +426,7 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 |---|---|---|
 | Pair subaccounts | btp CLI | `btp create disaster-recovery/subaccount-pair --subaccount <prod> --with-subaccount <dr>` |
 | Create HANA replica | DR | `cf create-service hana-cloud hana <name> -c '{"data":{…},"dr_setup":{"op":"pair","values":["<primary-hana-id>"]}}'` |
-| Deploy secondary | DR | `cf deploy <mtar> -e dr-secondary.mtaext --no-start -m btp-bookshop-srv -m btp-bookshop` |
+| Deploy secondary | DR | `cf deploy <mtar> -e dr-secondary.local.mtaext --no-start -m btp-bookshop-srv -m btp-bookshop` |
 | Pair status | DR | `cf service <name> --params` |
 | Promote | DR | `cf update-service <name> -c '{"dr_setup":{"op":"promote","values":["forced"]}}'` (HANA, then HDI) |
 | Start app | DR | `cf start btp-bookshop-srv; cf start btp-bookshop` |

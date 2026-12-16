@@ -97,6 +97,46 @@ To run a standby copy in the paired BTP region, see [doc/multi-region-cap-app-se
 - the failover runbook, and creating a new secondary afterwards
 - reconnecting an app in a third subaccount that uses a user-provided service
 
+### Deploy the DR secondary with `dr-secondary.mtaext`
+
+[`dr-secondary.mtaext`](dr-secondary.mtaext) is an MTA extension that deploys the **same** `mtar` as the DR secondary in the paired subaccount. It does two things:
+
+- pairs the HDI container `btp-bookshop-db` with the primary's HDI container (`dr_setup.op: pair`)
+- keeps `btp-bookshop-srv` and `btp-bookshop` stopped (`no-start`) until a failover
+
+Before using it, complete the one-time setup in the guide: subaccount pair, paired HANA Cloud replica, instance mapping and allowed connections ([§4.1–4.4](doc/multi-region-cap-app-setup.md#41-pair-the-subaccounts)). Then:
+
+1. **Get the primary HDI instance ID.** Run this in the current **primary** subaccount:
+   ```sh
+   cf target -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+   cf service btp-bookshop-db --guid
+   ```
+
+2. **Fill in a local copy of the extension.** `*.local.mtaext` is git-ignored, because the ID changes after every failover:
+   ```sh
+   sed 's/<primary-hdi-service-instance-id>/<guid-from-step-1>/' dr-secondary.mtaext > dr-secondary.local.mtaext
+   ```
+
+3. **Build and deploy to the DR subaccount.** Deploy only the srv and approuter modules: the db-deployer must not run there, because the content is replicated from the primary.
+   ```sh
+   npm run build
+   cf target -a https://api.cf.eu13.hana.ondemand.com -o <org> -s <space>
+   cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
+     -m btp-bookshop-srv -m btp-bookshop
+   ```
+
+4. **Check the pairing.** The apps must be stopped, and there must be no `btp-bookshop-db-deployer` app:
+   ```sh
+   cf service btp-bookshop-db --params    # dr_setup.dr_status: MultiRegionFailoverReady = True
+   cf apps
+   ```
+
+Keep the two sides in step:
+
+- **Every release:** deploy the primary with `npm run bd` as usual, then repeat step 3 for the secondary. Schema and data changes reach the secondary only through replication.
+- **On failover:** promote HANA, then `btp-bookshop-db`, in the DR subaccount, and `cf start btp-bookshop-srv btp-bookshop` ([§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-eu10--dr-eu13)).
+- **After failover:** the roles swap. Use the extension in the **old primary** subaccount with the promoted instance's ID ([§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-eu10-is-back-online)).
+
 ## Undeploy
 
 ```sh

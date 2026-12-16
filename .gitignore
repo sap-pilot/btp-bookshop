@@ -12,3 +12,5 @@ db.sqlite*
 .DS_Store
 
 Makefile*
+tmp/
+*.local.mtaext
