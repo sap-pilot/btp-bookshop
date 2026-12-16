@@ -130,8 +130,81 @@ Before using it, complete the one-time setup in the guide: subaccount pair, pair
 Keep the two sides in step:
 
 - **Every release:** deploy the primary with `npm run bd` as usual, then repeat step 3 for the secondary. Schema and data changes reach the secondary only through replication.
-- **On failover:** promote HANA, then `btp-bookshop-db`, in the DR subaccount, then `cf start btp-bookshop-srv` and `cf start btp-bookshop` ([§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-us10--dr-us11)).
+- **On failover:** promote the secondary to primary, as described in *Failover: make us11 the primary* below.
 - **After failover:** the roles swap. Use the extension in the **old primary** subaccount with the promoted instance's ID ([§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-us10-is-back-online)).
+
+#### Failover: make us11 the primary
+
+Use this when us10 is down, or for a DR drill. The failover is **one-way**: the promoted us11 instances can't be paired back to the old us10 ones, so afterwards you re-protect with **new** instances ([§6](doc/multi-region-cap-app-setup.md#6-after-failover-create-a-new-secondary-re-protect)). The full runbook is in [§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-us10--dr-us11). `<hana-instance-name>` is the name of the HANA Cloud instance in the CF space.
+
+1. **Decide, and check that the DR side is ready.** Both instances must report `MultiRegionFailoverReady = True`:
+   ```sh
+   cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+   cf service <hana-instance-name> --params | grep -A6 dr_status
+   cf service btp-bookshop-db --params | grep -A6 dr_status
+   cf apps                                       # btp-bookshop, btp-bookshop-srv: stopped
+   ```
+   SAP HANA Cloud currently supports only a **forced** promotion. Changes that weren't replicated yet are lost (RPO = the replication lag). Tell users about the outage first.
+
+2. **Stop the old primary, if us10 is still reachable.** This avoids writes to both databases (split brain). Skip it if the region is down:
+   ```sh
+   cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+   cf stop btp-bookshop
+   cf stop btp-bookshop-srv
+   ```
+
+3. **Promote the HANA Cloud replica in us11** and wait until the update has finished:
+   ```sh
+   cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+   cf update-service <hana-instance-name> -c '{"dr_setup":{"op":"promote","values":["forced"]}}'
+   until cf service <hana-instance-name> | grep -Eq 'update (succeeded|failed)'; do sleep 30; done
+   cf service <hana-instance-name>               # status: update succeeded
+   ```
+
+4. **Promote the paired HDI container `btp-bookshop-db`.** Do this only after the HANA instance is promoted:
+   ```sh
+   cf update-service btp-bookshop-db -c '{"dr_setup":{"op":"promote","values":["forced"]}}'
+   until cf service btp-bookshop-db | grep -Eq 'update (succeeded|failed)'; do sleep 20; done
+   cf service btp-bookshop-db                    # status: update succeeded
+   cf service btp-bookshop-db --params           # dr_status no longer "ready": the pair is detached
+   ```
+   If a promotion reports `update failed`, check `cf service <name>` for the broker message and **don't** start the apps.
+
+5. **Fix the HANA settings that aren't replicated**, in HANA Cloud Central (us11) on the promoted instance:
+   - **Allowed connections:** include the us11 and us20 CF egress IPs.
+   - **Instance mapping:** map the instance to the us11 org/space.
+   - **Private link**, if you use it.
+   - **High availability, near-zero downtime and elastic compute nodes:** they are not enabled after a failover. Turn them on again if you need them.
+
+6. **Start the CAP app in us11.** srv first, then the approuter:
+   ```sh
+   cf start btp-bookshop-srv
+   cf logs btp-bookshop-srv --recent             # no HANA connection / authentication errors
+   cf start btp-bookshop
+   cf app btp-bookshop                           # routes: the us11 URL
+   ```
+   If srv can't connect with the binding it got while the container was still a replica, rebind it. This is still to be confirmed in a drill:
+   ```sh
+   cf unbind-service btp-bookshop-srv btp-bookshop-db
+   cf bind-service btp-bookshop-srv btp-bookshop-db
+   cf restage btp-bookshop-srv
+   ```
+
+7. **Verify and switch the users.**
+   - Open the us11 URL and log in. The user dialog should list the `admin` role (assign `BookshopAdmin` in us11 if it doesn't).
+   - Check books and stock, then save a test change in **Manage inventory**, to prove the database is writable.
+   - Then send users to us11: switch the custom domain's DNS or traffic manager, or publish the new URL.
+
+8. **Reconnect the third region**, if you use one: step 4 of *Deploy to a third region with `dr-ups.mtaext`* below.
+
+9. **From now on, us11 is the primary.**
+   - **Releases** go to us11 as a normal deployment, without the extension. That includes the db-deployer, because the container is now writable:
+     ```sh
+     cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+     npm run bd                                  # mbt build + cf deploy (all modules)
+     ```
+   - ⚠️ **Don't** run a normal `cf deploy` or `npm run bd` against us10 any more. It would start the old apps against the old, detached database.
+   - **Re-protect** instead: once us10 is back, follow [§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-us10-is-back-online). It deactivates the old pairing, reconciles lost changes ([§5.6](doc/multi-region-cap-app-setup.md#56-reconcile-data-when-the-old-primary-is-readable-again)), creates a new replica in us10 paired with us11, and redeploys us10 with `dr-secondary.local.mtaext` and the us11 `btp-bookshop-db` ID.
 
 ### Deploy to a third region with `dr-ups.mtaext`
 
