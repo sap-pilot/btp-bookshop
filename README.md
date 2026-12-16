@@ -88,6 +88,15 @@ The top bar shows the logged-in user as **`email (identity provider)`**, for exa
 - **Log off** calls the approuter's central logout `/do/logout` (see `app/router/xs-app.json`), which ends both the approuter and the XSUAA/IdP session, then shows the public page `/app/vue/logout.html` with *Log in again*.
 - **Switch user** logs off the same way with `?switch=1`; the logoff page goes straight back to the app, which shows the login page.
 
+## Multi-region disaster recovery
+
+To run a standby copy in the paired BTP region, see [doc/multi-region-cap-app-setup.md](doc/multi-region-cap-app-setup.md). It covers:
+
+- subaccount pairing and the HANA Cloud replica with a paired HDI container
+- deploying the secondary app without the db-deployer
+- the failover runbook, and creating a new secondary afterwards
+- reconnecting an app in a third subaccount that uses a user-provided service
+
 ## Undeploy
 
 ```sh
