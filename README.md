@@ -96,6 +96,7 @@ To run a standby copy in the paired BTP region, see [doc/multi-region-cap-app-se
 - deploying the secondary app without the db-deployer
 - the failover runbook, and creating a new secondary afterwards
 - reconnecting an app in a third subaccount that uses a user-provided service
+- deploying this app in a third subaccount on the primary's database through the existing user-provided service `btp-bookshop-db-ups`, using [`dr-ups.mtaext`](dr-ups.mtaext) (§7.5)
 
 ### Deploy the DR secondary with `dr-secondary.mtaext`
 
@@ -134,8 +135,52 @@ Before using it, complete the one-time setup in the guide: subaccount pair, pair
 Keep the two sides in step:
 
 - **Every release:** deploy the primary with `npm run bd` as usual, then repeat step 3 for the secondary. Schema and data changes reach the secondary only through replication.
-- **On failover:** promote HANA, then `btp-bookshop-db`, in the DR subaccount, and `cf start btp-bookshop-srv btp-bookshop` ([§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-eu10--dr-eu13)).
+- **On failover:** promote HANA, then `btp-bookshop-db`, in the DR subaccount, then `cf start btp-bookshop-srv` and `cf start btp-bookshop` ([§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-eu10--dr-eu13)).
 - **After failover:** the roles swap. Use the extension in the **old primary** subaccount with the promoted instance's ID ([§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-eu10-is-back-online)).
+
+### Deploy to a third region with `dr-ups.mtaext`
+
+[`dr-ups.mtaext`](dr-ups.mtaext) deploys the **same** `mtar` in a third region or subaccount that is not part of the DR pair (for example `us10`). There, the app has no HANA database of its own: `btp-bookshop-srv` uses the **current primary's** HDI container through the existing user-provided service `btp-bookshop-db-ups`.
+
+- `btp-bookshop-db` (HDI container) is set to `active: false`, so no container is created or bound.
+- `btp-bookshop-db-ups` (declared in `mta.yaml` as an inactive existing service) is set to `active: true` and bound to srv.
+- The xsuaa instance and the approuter are created in the third subaccount, with their own URL.
+
+1. **Create the user-provided service once**, in the third subaccount's space. Use the credentials of a service key on the primary's `btp-bookshop-db` and the tag **`hana`**, which CAP uses to find the database ([§7](doc/multi-region-cap-app-setup.md#7-third-subaccount-connected-through-a-user-provided-service)):
+   ```sh
+   # primary subaccount (eu10)
+   cf target -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+   cf create-service-key btp-bookshop-db third-region-key
+   cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups.json
+   # third subaccount (us10)
+   cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+   cf create-user-provided-service btp-bookshop-db-ups -p ups.json -t hana
+   rm ups.json                                  # contains DB credentials
+   ```
+   Also allow the third region's CF egress IPs in the allowed connections of the primary HANA instance **and** of its replica ([§7.1](doc/multi-region-cap-app-setup.md#71-before-any-failover-preparation)).
+
+2. **Build and deploy** srv and the approuter only. The db-deployer is left out, because the schema and content come from the primary:
+   ```sh
+   npm run build
+   cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+   cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext \
+     -m btp-bookshop-srv -m btp-bookshop
+   ```
+
+3. **Check the result.** There must be no `btp-bookshop-db` instance in this space, and `btp-bookshop-db-ups` must be bound:
+   ```sh
+   cf services
+   cf env btp-bookshop-srv | grep -A3 '"user-provided"'
+   cf logs btp-bookshop-srv --recent             # no HANA connection errors
+   ```
+   Then open the URL from `cf app btp-bookshop`, and assign the `BookshopAdmin` role collection in this subaccount to the admins.
+
+Operating notes:
+
+- **Every release:** deploy the primary first, so its db-deployer migrates the schema. Then deploy step 2 here with the same `mtar`.
+- **Shared data:** orders and inventory changes made here are written to the primary database, across regions.
+- **After a failover:** no redeploy is needed. Update the service to the promoted instance with `cf update-user-provided-service btp-bookshop-db-ups -p <new-creds.json>`, then run `cf restart btp-bookshop-srv`. You can keep the user and change only the endpoint ([§7.2](doc/multi-region-cap-app-setup.md#72-after-failover-option-a-same-user-new-endpoint-fastest)), or use a new service key on the promoted HDI container ([§7.3](doc/multi-region-cap-app-setup.md#73-after-failover-option-b-new-service-key-on-the-promoted-hdi-instance-clean)).
+- **Background:** why `mta.yaml` declares the inactive service, and what still needs testing in a drill, are covered in [§7.5](doc/multi-region-cap-app-setup.md#75-deploy-btp-bookshop-in-the-third-subaccount-dr-upsmtaext).
 
 ## Undeploy
 

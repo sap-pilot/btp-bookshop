@@ -36,6 +36,8 @@ modules:
     requires:
       - name: btp-bookshop-auth
       - name: btp-bookshop-db
+      # inactive by default; only bound in a third region via dr-ups.mtaext
+      - name: btp-bookshop-db-ups
 
   # ---------------------------------------------------------------------------
   # HDI deployer: deploys the schema and initial content (db/data/*.csv)
@@ -108,3 +110,15 @@ resources:
     parameters:
       service: hana
       service-plan: hdi-shared
+
+  # ---------------------------------------------------------------------------
+  # Existing user-provided service with the credentials of the *primary* HDI
+  # container (tag "hana"). Inactive here; dr-ups.mtaext activates it (and
+  # deactivates btp-bookshop-db) to run the app in a third region/subaccount.
+  # See doc/multi-region-cap-app-setup.md, §7.5.
+  # ---------------------------------------------------------------------------
+  - name: btp-bookshop-db-ups
+    type: org.cloudfoundry.existing-service
+    active: false
+    parameters:
+      service-name: btp-bookshop-db-ups

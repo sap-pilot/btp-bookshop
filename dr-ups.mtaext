@@ -1,0 +1,25 @@
+# MTA extension for deploying btp-bookshop in a *third* region/subaccount that
+# is not part of the DR pair, using the database of the current primary through
+# an existing user-provided service (see doc/multi-region-cap-app-setup.md, §7.5).
+#
+# - btp-bookshop-db (HDI container): inactive, so no container is created here
+# - btp-bookshop-db-ups (existing user-provided service): active and bound to
+#   btp-bookshop-srv. It must already exist in the target space, with the
+#   credentials of the primary HDI container and the tag "hana":
+#     cf create-user-provided-service btp-bookshop-db-ups -p ups.json -t hana
+#
+# Deploy srv and approuter only (the db-deployer needs the inactive HDI container;
+# the schema and content come from the primary):
+#   cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext \
+#     -m btp-bookshop-srv -m btp-bookshop
+_schema-version: "3.3"
+ID: btp-bookshop.dr-ups
+extends: btp-bookshop
+
+resources:
+  - name: btp-bookshop-db
+    active: false
+  - name: btp-bookshop-db-ups
+    active: true
+    # parameters:
+    #   service-name: <other-ups-name>   # if the UPS has a different name

@@ -11,7 +11,7 @@ Example regions used throughout (AWS pair, see [R4]):
 
 - **Primary:** `eu10` (Frankfurt), the *productive subaccount*.
 - **DR:** `eu13` (Milan), the *DR subaccount*.
-- **Third region:** `us10`. A separate subaccount that is not part of the pair, whose app reads the bookshop HDI container through a user-provided service (§7).
+- **Third region:** `us10`. A separate subaccount that is not part of the pair. Its app (for example `btp-bookshop` itself, deployed with `dr-ups.mtaext`) uses the bookshop HDI container through the user-provided service `btp-bookshop-db-ups` (§7).
 
 ---
 
@@ -33,10 +33,10 @@ Example regions used throughout (AWS pair, see [R4]):
 ```
             BTP region pair (fixed by SAP BTP)                               not paired
  ┌──────────── eu10: productive subaccount ────────────┐   ┌──────── eu13: DR subaccount ────────┐   ┌──── us10: 3rd subaccount ────┐
- │ btp-bookshop (approuter) ─► btp-bookshop-srv        │   │ btp-bookshop  (stopped)             │   │ reporting-app                │
+ │ btp-bookshop (approuter) ─► btp-bookshop-srv        │   │ btp-bookshop  (stopped)             │   │ btp-bookshop-srv (dr-ups)    │
  │                                  │                  │   │ btp-bookshop-srv (stopped)          │   │   │                          │
  │ btp-bookshop-auth (xsuaa)        ▼                  │   │ btp-bookshop-auth (xsuaa)           │   │   ▼                          │
- │                    btp-bookshop-db (HDI) ───────────┼─┐ │ btp-bookshop-db (HDI, dr_setup:pair)│   │ bookshop-hdi-ups (UPS) ──────┼──► SQL endpoint
+ │                    btp-bookshop-db (HDI) ───────────┼─┐ │ btp-bookshop-db (HDI, dr_setup:pair)│   │ btp-bookshop-db-ups (UPS) ───┼──► SQL endpoint
  │                                  │                  │ │ │              │                      │   └──────────────────────────────┘    of the current
  │                    HANA Cloud (source) ═════════════╪═╪═╪═► HANA Cloud (replica, read-only)   │                                       primary HANA
  └─────────────────────────────────────────────────────┘ │ └─────────────────────────────────────┘
@@ -334,15 +334,16 @@ If you do want eu10 as the primary again:
 
 ## 7. Third subaccount connected through a user-provided service
 
-**Scenario:** an app in a third subaccount (`us10`, not part of the pair) reads the bookshop data directly from the HDI container. It uses a **user-provided service** (`bookshop-hdi-ups`) whose credentials came from a service key on the primary `btp-bookshop-db`:
+**Scenario:** an app in a third subaccount (`us10`, not part of the pair) uses the bookshop data directly from the HDI container of the current primary. It can be `btp-bookshop` itself, deployed with `dr-ups.mtaext` (§7.5), or any other app. It uses a **user-provided service** (`btp-bookshop-db-ups`) whose credentials came from a service key on the primary `btp-bookshop-db`:
 
 ```sh
 # eu10 (primary), done once:
 cf create-service-key btp-bookshop-db third-region-key
 cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups.json
 # us10:
-cf create-user-provided-service bookshop-hdi-ups -p ups.json -t hana
-cf bind-service reporting-app bookshop-hdi-ups && cf restage reporting-app
+cf create-user-provided-service btp-bookshop-db-ups -p ups.json -t hana   # tag 'hana': CAP finds the DB binding by it
+# then deploy btp-bookshop with dr-ups.mtaext (§7.5), or bind any other app:
+#   cf bind-service <app> btp-bookshop-db-ups && cf restage <app>
 ```
 
 The credentials contain `host`, `port`, `url` (JDBC), `user` / `password`, `hdi_user` / `hdi_password`, `schema`, `certificate` and `database_id`.
@@ -372,8 +373,8 @@ jq --arg h "$NEW_HOST" --arg id "$NEW_DB_ID" '
   .host = $h | .database_id = $id
   | .url = (.url | sub("//[^:/]+"; "//" + $h))' ups.json > ups-eu13.json
 cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
-cf update-user-provided-service bookshop-hdi-ups -p ups-eu13.json   # replaces all credentials
-cf restart reporting-app                                            # apps read VCAP_SERVICES at start
+cf update-user-provided-service btp-bookshop-db-ups -p ups-eu13.json   # replaces all credentials
+cf restart btp-bookshop-srv                                            # apps read VCAP_SERVICES at start
 ```
 
 `cf update-user-provided-service -p` replaces **all** credentials, so always pass the complete JSON.
@@ -389,8 +390,8 @@ cf target -a https://api.cf.eu13.hana.ondemand.com -o <org> -s <space>
 cf create-service-key btp-bookshop-db third-region-key
 cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups-eu13.json
 cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
-cf update-user-provided-service bookshop-hdi-ups -p ups-eu13.json
-cf restart reporting-app
+cf update-user-provided-service btp-bookshop-db-ups -p ups-eu13.json
+cf restart btp-bookshop-srv
 ```
 
 The DB user is now a new one, managed by the current primary's HDI instance. If the third-region app grants privileges to that user or refers to it by name, re-apply those grants.
@@ -402,6 +403,61 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 - Script the UPS switch (for example the `jq` command above, parameterized with the target region) so it's part of every DR drill.
 
 **Alternative without UPS changes:** if the third app could use a stable DNS name instead of the HANA host, you'd still need a SQL proxy. HANA Cloud's TLS certificate is issued for the `hanacloud.ondemand.com` host, so a plain CNAME breaks host-name validation. In practice, updating the UPS is the simpler and supported route.
+
+### 7.5 Deploy btp-bookshop in the third subaccount (`dr-ups.mtaext`)
+
+[`dr-ups.mtaext`](../dr-ups.mtaext) deploys the **same** `mtar` in a third region or subaccount. There, the app uses the primary's database through the existing user-provided service `btp-bookshop-db-ups` instead of its own HDI container:
+
+| Resource / module | Primary and secondary (`mta.yaml`, `dr-secondary.mtaext`) | Third region (`dr-ups.mtaext`) |
+|---|---|---|
+| `btp-bookshop-db` (HDI container) | active, bound to srv | **inactive**: not created, not bound |
+| `btp-bookshop-db-ups` (`org.cloudfoundry.existing-service`) | **inactive** | active, bound to srv |
+| `btp-bookshop-db-deployer` | primary only | **not deployed** (`-m`): schema and content come from the primary |
+| `btp-bookshop-auth`, `btp-bookshop` (approuter) | deployed | deployed: own xsuaa and URL in the third subaccount |
+
+**Why `mta.yaml` declares the UPS resource.** An extension descriptor can only add or overwrite **parameters and properties** of existing modules and resources [R16]. It can't change a resource's `type`, for example from HDI container to existing service, and it can't add resources. So `mta.yaml` declares `btp-bookshop-db-ups` as an existing service with `active: false`, and `btp-bookshop-srv` requires it. An inactive resource is neither created nor bound [R17], so the primary and secondary deployments don't change. `dr-ups.mtaext` only switches the two `active` flags.
+
+#### Prerequisites in the third subaccount
+
+1. **The UPS exists** in the target space, named `btp-bookshop-db-ups`, with the HDI credentials of the **current primary** and the tag **`hana`** (see the start of §7). CAP binds the database by that tag, because `cds.requires.db.kind` is `hana`.
+   - If the UPS has a different name, set `parameters.service-name` for `btp-bookshop-db-ups` in the extension.
+2. **The current primary allows connections** from the third region's CF egress IPs, and so does the replica (§7.1).
+3. **The same IdP trust** as the primary. Assign the `BookshopAdmin` role collection (created by the deployment) to the admins, or map an IdP group to it.
+
+#### Deploy
+
+```sh
+npm run build                                     # same mtar as primary and secondary
+cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+cf service btp-bookshop-db-ups                    # must exist: type user-provided, tags: hana
+cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext \
+  -m btp-bookshop-srv -m btp-bookshop
+```
+
+`-m` deploys only srv and the approuter. Don't deploy `btp-bookshop-db-deployer` here:
+
+- it requires the HDI container, which is inactive in this extension
+- the schema belongs to the primary deployment
+- the UPS holds a runtime user, not an HDI deploy user
+
+#### Verify
+
+```sh
+cf services                                       # no btp-bookshop-db instance in this space
+cf env btp-bookshop-srv | grep -A3 '"user-provided"'   # btp-bookshop-db-ups is bound
+cf logs btp-bookshop-srv --recent                 # no HANA connection errors
+```
+
+Then open the approuter URL (`cf app btp-bookshop`) and check that the shop lists the same books as the primary.
+
+#### Operating notes
+
+- **Shared data, cross-region access.** Orders and **Manage inventory** changes made in the third region are written to the **primary** database, so all regions see the same stock. Expect higher latency, because every query crosses regions.
+- **Release order.** Deploy releases to the primary first: its db-deployer migrates the schema. Then deploy the third region with the same `mtar`, so the srv model matches the schema.
+- **Failover.** After §5, update `btp-bookshop-db-ups` to the promoted instance and `cf restart btp-bookshop-srv` (§7.2 or §7.3). No redeploy is needed.
+- 🔶 validate in a drill:
+  - the module selection with `-m` together with the `active` switches
+  - that the deployer binds the existing user-provided service
 
 ---
 
@@ -416,7 +472,8 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 | 5 | Primary HANA / HDI IDs and the replica SQL endpoint recorded in the runbook | Needed when the primary region is down. |
 | 6 | srv connects after promotion without a rebind | 🔶 validate (§5.4). |
 | 7 | UPS switch script (§7) tested; no logon attempts against the replica before failover | Avoids locked DB users [R11]. |
-| 8 | Drills run on a separate non-productive pair | Failover is one-way, and re-protecting means new instances and a full initial replication (§6). |
+| 8 | Third-region deploy with `dr-ups.mtaext` binds `btp-bookshop-db-ups` and creates no HDI container | 🔶 validate (§7.5). |
+| 9 | Drills run on a separate non-productive pair | Failover is one-way, and re-protecting means new instances and a full initial replication (§6). |
 
 ---
 
@@ -431,7 +488,8 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 | Promote | DR | `cf update-service <name> -c '{"dr_setup":{"op":"promote","values":["forced"]}}'` (HANA, then HDI) |
 | Start app | DR | `cf start btp-bookshop-srv; cf start btp-bookshop` |
 | Deactivate pairing | either | `cf update-service <name> -c '{"dr_setup":{"op":"deactivate","values":[]}}'` |
-| Repoint third app | us10 | `cf update-user-provided-service bookshop-hdi-ups -p <creds.json>; cf restart <app>` |
+| Deploy third-region app | us10 | `cf deploy <mtar> -e dr-ups.mtaext -m btp-bookshop-srv -m btp-bookshop` |
+| Repoint third app | us10 | `cf update-user-provided-service btp-bookshop-db-ups -p <creds.json>; cf restart btp-bookshop-srv` |
 
 ---
 
@@ -454,5 +512,7 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 | R13 | Reference Architectures for Failover Scenarios (traffic routing samples) · SAP Architecture Center – Multi-Region HA/DR | https://help.sap.com/docs/btp/sap-btp-multi-region-guide/reference-architectures-for-failover-scenarios · https://architecture.learning.sap.com/docs/ref-arch/bbfc34 |
 | R14 | SAP HANA Cloud – Remote Source Connections After Multi-Region Failover (SDA / RTR, Data Access Agents) | https://help.sap.com/docs/hana-cloud/sap-hana-cloud-administration-guide/troubleshooting-after-multi-region-failover |
 | R15 | Multi-tenant variant of this app: `doc/multi-tenant-across-region-disaster-recovery-setup.md` | `../btp-bookshop-mte` |
+| R16 | SAP BTP – Defining MTA Extension Descriptors (add or overwrite parameters and properties) | https://help.sap.com/docs/btp/sap-business-technology-platform/defining-mta-extension-descriptors |
+| R17 | SAP BTP – MTA Resources (`active: false`, `org.cloudfoundry.existing-service`) | https://help.sap.com/docs/btp/sap-business-technology-platform/resources |
 
 The SAP Help pages were read on 2026-12-16. Multi-region DR on SAP BTP is evolving: subaccount-level failover and planned failover for HANA Cloud may change these steps, so re-check the pages before implementing.
