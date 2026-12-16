@@ -1,0 +1,23 @@
+{
+  "scopes": [
+    {
+      "name": "$XSAPPNAME.admin",
+      "description": "Manage books, authors, genres and inventory; order books"
+    }
+  ],
+  "attributes": [],
+  "role-templates": [
+    {
+      "name": "Admin",
+      "description": "Bookshop administrator",
+      "scope-references": ["$XSAPPNAME.admin"]
+    }
+  ],
+  "role-collections": [
+    {
+      "name": "BookshopAdmin",
+      "description": "Bookshop administrators: update inventory and order books",
+      "role-template-references": ["$XSAPPNAME.Admin"]
+    }
+  ]
+}

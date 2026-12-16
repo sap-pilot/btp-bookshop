@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title> Capire Books </title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/primitive-ui/dist/css/main.css">
+  <style>
+    .hovering tr:hover td { color:cyan; background: #123; cursor: pointer; }
+    .succeeded { color:teal; padding-right: 11px; }
+    .failed { color:red; padding-right: 11px; }
+    .userbar { position: fixed; top: 0; right: 0; left: 0; padding: 8px 16px; display: flex; align-items: center; gap: 6px; }
+    .userbar .spacer { flex: 1; }
+    .userbar button { margin: 0; padding: 4px 12px; }
+    .userbar .tab.active { text-decoration: underline; font-weight: bold; }
+    .badge { font-size: 75%; padding: 1px 6px; border: 1px solid currentColor; border-radius: 8px; margin-left: 4px; }
+    dialog.user { padding: 24px 28px; border: 1px solid #888; border-radius: 6px; min-width: 420px; }
+    dialog.user::backdrop { background: rgba(0,0,0,.45); }
+    dialog.user th { text-align: left; padding-right: 16px; white-space: nowrap; }
+    dialog.user td { word-break: break-all; }
+    dialog.user .actions { text-align: right; margin-top: 16px; }
+    dialog.user .actions button { margin: 0 0 0 6px; }
+    table.inventory input { width: 6em; margin: 0; padding: 2px 6px; display: inline-block; }
+    table.inventory button { margin: 0 2px; padding: 2px 8px; }
+    table.inventory td { vertical-align: middle; }
+    .hint { opacity: .7; }
+  </style>
+  <script type="module" src="app.js"></script>
+</head>
+
+<body class="small-container" style="margin-top: 70px;">
+  <div id='app'>
+
+    <div class="userbar">
+      <button class="muted-button tab" :class="{ active: view==='catalog' }" @click="show('catalog')"> Catalog </button>
+      <button v-if="isAdmin" class="muted-button tab" :class="{ active: view==='inventory' }" @click="show('inventory')"> Inventory </button>
+      <span class="spacer"></span>
+      <template v-if="user">
+        <button class="muted-button" @click="showUser()" title="Show details of the logged-in user">
+          {{ userLabel }} <span v-if="isAdmin" class="badge">admin</span>
+        </button>
+        <button class="muted-button" v-if="!local" @click="logoff()" title="End the session for this user"> Log off </button>
+      </template>
+    </div>
+
+    <dialog class="user" ref="userDialog" @click.self="$refs.userDialog.close()">
+      <h4> Logged-in user </h4>
+      <table v-if="user">
+        <tr><th> User ID </th><td> {{ user.id }} </td></tr>
+        <tr v-if="user.name"><th> Name </th><td> {{ user.name }} </td></tr>
+        <tr><th> Email </th><td> {{ user.email || '–' }} </td></tr>
+        <tr><th> Identity provider </th><td> {{ user.origin || '–' }} </td></tr>
+        <tr v-if="user.tenant"><th> Subaccount zone </th><td> {{ user.tenant }} </td></tr>
+        <tr><th> Roles </th><td> {{ user.roles?.length ? user.roles.join(', ') : '–' }} </td></tr>
+        <tr v-if="user.loginTime"><th> Logged in at </th><td> {{ new Date(user.loginTime).toLocaleString() }} </td></tr>
+        <tr v-if="user.expiresAt"><th> Token expires </th><td> {{ new Date(user.expiresAt).toLocaleString() }} </td></tr>
+      </table>
+      <p v-if="local"><small> Running locally with mocked users: log off is handled by the approuter on BTP. </small></p>
+      <div class="actions">
+        <button class="muted-button" @click="$refs.userDialog.close()"> Close </button>
+        <button v-if="!local" class="muted-button" @click="logoff(true)" title="Log off and log in as another user"> Switch user </button>
+        <button v-if="!local" @click="logoff()" title="End the session for this user"> Log off </button>
+      </div>
+    </dialog>
+
+    <!-- ===================== Catalog ===================== -->
+    <template v-if="view==='catalog'">
+      <h1> Capire Books </h1>
+
+      <input type="text" placeholder="Search..." @input="fetch($event.target.value)">
+
+      <table class="hovering">
+        <thead>
+          <th> Book </th>
+          <th> Author </th>
+          <th> Genre </th>
+          <th> Rating </th>
+          <th> Price </th>
+        </thead>
+        <tr v-for="b,i in books" @click="inspect(i)">
+          <td>{{ b.title }}</td>
+          <td>{{ b.author }}</td>
+          <td>{{ b.genre }}</td>
+          <td>{{ stars[ b.rating ? Math.round(b.rating) : 1+(4-i)%5 ] }} ({{ b.reviews||b.ID%49 }}) </td>
+          <td>{{ b.currency }} {{ b.price }}</td>
+        </tr>
+      </table>
+
+      <div v-if="details">
+        <label style="text-align:right">
+          <span :class="order.failed ? 'failed' : 'succeeded'"> {{ order.succeeded || order.failed }} </span>
+          <span  class="stock"> {{ details.stock }} in stock </span>
+        </label>
+        <form v-if="isAdmin" class="order" @submit.prevent="submitOrder" style="float:right; display:flex; flex-direction:row-reverse">
+          <input type="number" min="1" v-model.number="order.quantity" v-bind:class="{ failed: order.failed }" style="width:5em">
+          <input type="submit" value="Order:" class="muted-button">
+        </form>
+        <p v-else class="hint" style="text-align:right"><small> Ordering requires the BookshopAdmin role collection. </small></p>
+        <h4> {{ details.title }} </h4>
+        <p> {{ details.descr }} </p>
+      </div>
+      <div v-else>
+        ( click on a row to see details... )
+      </div>
+    </template>
+
+    <!-- ===================== Inventory (admin) ===================== -->
+    <template v-if="view==='inventory' && isAdmin">
+      <h1> Inventory </h1>
+
+      <input type="text" placeholder="Search..." @input="loadInventory($event.target.value)">
+
+      <table class="inventory">
+        <thead>
+          <th> Book </th>
+          <th> Author </th>
+          <th> Stock </th>
+          <th> Price </th>
+          <th></th>
+        </thead>
+        <tr v-for="row in inventory" :key="row.ID">
+          <td>{{ row.title }}</td>
+          <td>{{ row.author }}</td>
+          <td style="white-space:nowrap">
+            <button class="muted-button" @click="adjust(row,-1)" title="Decrease">−</button>
+            <input type="number" min="0" step="1" v-model="row._stock" @keyup.enter="saveRow(row)">
+            <button class="muted-button" @click="adjust(row,+1)" title="Increase">+</button>
+            <button class="muted-button" @click="adjust(row,+10)" title="Add 10">+10</button>
+          </td>
+          <td style="white-space:nowrap">
+            {{ row.currency }} <input type="number" min="1" max="111" step="0.01" v-model="row._price" @keyup.enter="saveRow(row)">
+          </td>
+          <td style="white-space:nowrap">
+            <button :disabled="!dirty(row)" @click="saveRow(row)"> Save </button>
+            <small :class="row._failed ? 'failed' : 'succeeded'"> {{ row._msg }} </small>
+          </td>
+        </tr>
+      </table>
+      <p class="hint"><small> Stock must be ≥ 0, price between 1 and 111 (see srv/admin-constraints.cds). </small></p>
+    </template>
+
+  </div>
+
+</body>
+</html>

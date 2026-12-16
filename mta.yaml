@@ -1,0 +1,110 @@
+_schema-version: 3.3.0
+ID: btp-bookshop
+version: 1.0.0
+description: "Single-tenant capire bookshop on SAP BTP Cloud Foundry"
+parameters:
+  enable-parallel-deployments: true
+build-parameters:
+  before-all:
+    - builder: custom
+      commands:
+        - npm ci
+        - npx cds build --production
+        - npm run build:ui
+
+modules:
+  # ---------------------------------------------------------------------------
+  # CAP service (bookshop OData/REST/HCQL)
+  # ---------------------------------------------------------------------------
+  - name: btp-bookshop-srv
+    type: nodejs
+    path: gen/srv
+    parameters:
+      instances: 1
+      memory: 256M
+      buildpack: nodejs_buildpack
+    build-parameters:
+      builder: npm-ci
+      ignore:
+        - default-*.json
+        - .env
+        - "*node_modules*"
+    provides:
+      - name: srv-api
+        properties:
+          srv-url: ${default-url}
+    requires:
+      - name: btp-bookshop-auth
+      - name: btp-bookshop-db
+
+  # ---------------------------------------------------------------------------
+  # HDI deployer: deploys the schema and initial content (db/data/*.csv)
+  # ---------------------------------------------------------------------------
+  - name: btp-bookshop-db-deployer
+    type: hdb
+    path: gen/db
+    parameters:
+      buildpack: nodejs_buildpack
+      memory: 256M
+      disk-quota: 512M
+    build-parameters:
+      ignore:
+        - default-*.json
+        - .env
+        - "*node_modules*"
+    requires:
+      - name: btp-bookshop-db
+
+  # ---------------------------------------------------------------------------
+  # Approuter: login (XSUAA), logout, static Vue UI, proxy to srv-api
+  # ---------------------------------------------------------------------------
+  - name: btp-bookshop
+    type: approuter.nodejs
+    path: app/router
+    parameters:
+      memory: 256M
+      disk-quota: 256M
+    build-parameters:
+      # node_modules are installed by the CF Node.js buildpack during staging
+      ignore:
+        - default-*.json
+        - .env
+        - "*node_modules*"
+    requires:
+      - name: srv-api
+        group: destinations
+        properties:
+          name: srv-api
+          url: ~{srv-url}
+          forwardAuthToken: true
+      - name: btp-bookshop-auth
+    provides:
+      - name: app-api
+        properties:
+          app-protocol: ${protocol}
+          app-uri: ${default-uri}
+
+resources:
+  - name: btp-bookshop-auth
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: xsuaa
+      service-plan: application
+      path: ./xs-security.json
+      config:
+        xsappname: btp-bookshop-${org}-${space}
+        tenant-mode: dedicated
+        oauth2-configuration:
+          credential-types:
+            - "binding-secret"
+            - "x509"
+          redirect-uris:
+            - ~{app-api/app-protocol}://~{app-api/app-uri}/**
+    requires:
+      - name: app-api
+
+  - name: btp-bookshop-db
+    type: com.sap.xs.hdi-container
+    parameters:
+      service: hana
+      service-plan: hdi-shared

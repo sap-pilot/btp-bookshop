@@ -1,0 +1,49 @@
+{
+  "name": "btp-bookshop",
+  "version": "1.0.0",
+  "description": "Single-tenant variant of the capire bookshop sample for SAP BTP Cloud Foundry.",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@cap-js/hana": "^3",
+    "@sap/cds": "^10",
+    "@sap/xssec": "^4"
+  },
+  "devDependencies": {
+    "@cap-js/sqlite": "^3",
+    "@sap/cds-dk": "^10"
+  },
+  "scripts": {
+    "start": "cds-serve",
+    "watch": "cds watch",
+    "build:ui": "node -e \"require('fs').cpSync('app/vue','app/router/resources/vue',{recursive:true})\"",
+    "build:cds": "cds build --production",
+    "build": "mbt build -t mta_archives --mtar btp-bookshop.mtar",
+    "deploy": "cf deploy mta_archives/btp-bookshop.mtar",
+    "bd": "npm run build && npm run deploy",
+    "undeploy": "cf undeploy btp-bookshop --delete-services --delete-service-keys"
+  },
+  "cds": {
+    "requires": {
+      "[production]": {
+        "db": "hana",
+        "auth": "xsuaa"
+      },
+      "[development]": {
+        "auth": {
+          "kind": "mocked",
+          "users": {
+            "alice": { "password": "", "roles": ["admin"] },
+            "bob": { "password": "", "roles": [] }
+          }
+        }
+      }
+    },
+    "features": {
+      "legacy_db_results": false
+    }
+  }
+}

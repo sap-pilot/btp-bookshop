@@ -1,0 +1,99 @@
+# btp-bookshop
+
+A minimal **single-tenant** version of the [capire/bookshop](https://github.com/capire/bookshop) sample for **SAP BTP Cloud Foundry**, built with CAP. It is the single-tenant sibling of `btp-bookshop-mte`: no MTX sidecar, no SaaS registry, no per-subscriber routes.
+
+- Builds into an MTA archive (`mbt build`), deploys with `cf deploy`.
+- One HDI container (`hana` / `hdi-shared`), filled by the `db-deployer` module with the schema and the initial content from `db/data/*.csv`.
+- Login through XSUAA (`tenant-mode: dedicated`) via the approuter, with a user button and **Log off / Switch user**.
+- **Admins** (role collection `BookshopAdmin`) can **update the inventory** (stock and price) and **order books**. Other logged-in users can browse the catalog.
+
+## Architecture
+
+```
+                 ┌─────────────────────────── CF space ───────────────────────────┐
+ browser ──────► │ btp-bookshop (approuter) ──srv-api──► btp-bookshop-srv (CAP)   │
+                 │   login/logout (XSUAA)                    │                     │
+                 │   static UI app/vue                       ▼                     │
+                 │                           btp-bookshop-db (HDI container)       │
+                 │                             ▲                                   │
+                 │                             └── btp-bookshop-db-deployer (task) │
+                 └────────────────────────────────────────────────────────────────┘
+```
+
+| Path | Purpose |
+|---|---|
+| `db/` | Bookshop domain model and initial CSV data (incl. currencies). |
+| `srv/cat-service.*` | `CatalogService` (`/browse`, `/rest/browse`): browse books; `submitOrder` requires role `admin`. |
+| `srv/admin-service.*`, `srv/admin-constraints.cds` | `AdminService` (`/admin`, `/rest/admin`), role `admin`: CRUD on books, authors, genres, with input validation (stock ≥ 0, price 1–111, …). |
+| `srv/user-service.*` | `GET /rest/user/me`: the logged-in user, identity provider and roles for the user button. |
+| `app/vue/` | Vue UI: Catalog (all users) and Inventory (admins). Copied to `app/router/resources` at build time (`npm run build:ui`). |
+| `app/router/` | Approuter: login, central logout `/do/logout`, proxy to `srv-api`. |
+| `xs-security.json` | Scope `admin`, role template `Admin`, role collection `BookshopAdmin`. |
+| `mta.yaml` | Modules `btp-bookshop-srv`, `btp-bookshop-db-deployer`, `btp-bookshop` (approuter); services `xsuaa`, `hana hdi-shared`. |
+
+## Features in the UI
+
+| | Any logged-in user | Admin (`BookshopAdmin`) |
+|---|---|---|
+| Browse / search catalog, see details and stock | ✓ | ✓ |
+| Order a book (reduces stock, fails if stock is insufficient) | – | ✓ |
+| **Inventory** tab: edit stock (−, +, +10 or type a value) and price, Save per row | – | ✓ |
+| User button (details dialog), Log off, Switch user | ✓ | ✓ |
+
+These rules are enforced in the CAP service (`@requires: 'admin'`); the UI only hides what the user cannot use.
+
+To let every logged-in user order (as in the original bookshop), change `@requires: 'admin'` on `submitOrder` in `srv/cat-service.cds` back to `'authenticated-user'`, and remove the `v-if="isAdmin"` from the order form in `app/vue/index.html`.
+
+## Prerequisites
+
+- Node.js 22+, the [Cloud MTA Build Tool](https://sap.github.io/cloud-mta-build-tool/) (`npm i -g mbt`), and the cf CLI with the [MultiApps plugin](https://github.com/cloudfoundry/multiapps-cli-plugin).
+- Subaccount entitlements:
+  - SAP HANA Cloud: a running instance, mapped to the space or the subaccount.
+  - SAP HANA Schemas & HDI Containers (`hana`): plan `hdi-shared`.
+  - Authorization & Trust Management (`xsuaa`): plan `application`.
+
+## Build & deploy
+
+```sh
+npm install
+npm run build          # = mbt build → mta_archives/btp-bookshop.mtar
+cf login ...
+npm run deploy         # = cf deploy mta_archives/btp-bookshop.mtar
+# or both in one go:
+npm run bd
+```
+
+Then open the approuter URL (`cf app btp-bookshop`), e.g. `https://<org>-<space>-btp-bookshop.cfapps.<region>.hana.ondemand.com`.
+
+### Make a user admin
+
+In the BTP cockpit of the subaccount: *Security → Users → (user) → Assign Role Collection → `BookshopAdmin`*. The user has to log off and log in again to get a new token with the `admin` scope. The user dialog lists `admin` under *Roles*, and the top bar shows an **admin** badge and the **Inventory** tab.
+
+## Current user, log off / switch user
+
+The top bar shows the logged-in user as **`email (identity provider)`**, for example `jane.doe@example.com (sap.default)`. `sap.default` is SAP ID service; `sap.custom` or your own origin key means IAS or another IdP. Clicking it opens a dialog with user ID, name, email, identity provider, subaccount zone, roles, login time and token expiry.
+
+- **Log off** calls the approuter's central logout `/do/logout` (see `app/router/xs-app.json`), which ends both the approuter and the XSUAA/IdP session, then shows the public page `/app/vue/logout.html` with *Log in again*.
+- **Switch user** logs off the same way with `?switch=1`; the logoff page goes straight back to the app, which shows the login page.
+
+## Undeploy
+
+```sh
+npm run undeploy       # deletes apps, HDI container (with its data) and xsuaa instance
+```
+
+## Local development
+
+```sh
+npm install
+cds watch              # in-memory SQLite, mocked auth
+```
+
+Open <http://localhost:4004/vue/index.html> and log in with basic auth (empty password):
+
+| User | Roles | |
+|---|---|---|
+| `alice` | `admin` | Catalog + ordering + Inventory |
+| `bob` | – | Catalog only |
+
+There's no approuter locally, so the log off buttons are hidden (to switch user, close the browser or use a private window).
