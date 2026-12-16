@@ -9,16 +9,7 @@ A minimal **single-tenant** version of the [capire/bookshop](https://github.com/
 
 ## Architecture
 
-```
-                 ┌─────────────────────────── CF space ───────────────────────────┐
- browser ──────► │ btp-bookshop (approuter) ──srv-api──► btp-bookshop-srv (CAP)   │
-                 │   login/logout (XSUAA)                    │                     │
-                 │   static UI app/vue                       ▼                     │
-                 │                           btp-bookshop-db (HDI container)       │
-                 │                             ▲                                   │
-                 │                             └── btp-bookshop-db-deployer (task) │
-                 └────────────────────────────────────────────────────────────────┘
-```
+![Architecture: browser → approuter btp-bookshop (XSUAA login, Vue UI) → btp-bookshop-srv (CAP: CatalogService, AdminService, UserService) → HDI container btp-bookshop-db on SAP HANA Cloud, filled by btp-bookshop-db-deployer; xsuaa btp-bookshop-auth with role collection BookshopAdmin, trusted IdP](doc/img/arch.png)
 
 | Path | Purpose |
 |---|---|
