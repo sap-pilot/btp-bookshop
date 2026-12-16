@@ -170,11 +170,64 @@ Keep the two sides in step:
    ```
    Then open the URL from `cf app btp-bookshop`, and assign the `BookshopAdmin` role collection in this subaccount to the admins.
 
+
+4. **After a failover: point `btp-bookshop-db-ups` at the promoted us11 instance.** The UPS still holds the **us10** endpoint. No redeploy is needed: replace the credentials and restart srv.
+
+   **Before you start:**
+   - In us11, the HANA instance **and** `btp-bookshop-db` must be promoted ([§5.3](doc/multi-region-cap-app-setup.md#53-promote-the-database-layer-t5-min)).
+   - The promoted instance's allowed connections must include the us20 egress IPs. These settings aren't replicated.
+   - Never point the UPS at the replica *before* the promotion: failed logons can lock the DB user, and the lock also hits the primary.
+
+   **Recommended: new service key on the promoted HDI container** (guide §7.3). It gives a new DB user, managed by the new primary:
+   ```sh
+   # DR subaccount (us11), now the primary
+   cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+   cf service btp-bookshop-db                    # last operation: update succeeded (promoted)
+   cf create-service-key btp-bookshop-db third-region-key
+   cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups-us11.json
+   jq -r '.host + ":" + (.port|tostring)' ups-us11.json   # must be the us11 HANA host (prod-us11)
+
+   # third subaccount (us20)
+   cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
+   cf update-user-provided-service btp-bookshop-db-ups -p ups-us11.json   # replaces ALL credentials
+   cf restart btp-bookshop-srv                   # VCAP_SERVICES is read at start
+   rm ups-us11.json
+   ```
+
+   **Fastest: same user, new endpoint** (guide §7.2). The DB users are replicated with the database, so the current user and password also work on the promoted instance. Only `host`, `url` and `database_id` change.
+   - Copy the promoted instance's SQL endpoint and instance ID in *HANA Cloud Central (us11) → instance → Actions → Copy SQL Endpoint*.
+   - Make a follow-up task to switch to the recommended way: the old user isn't managed by any service key in us11.
+   ```sh
+   cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
+   # current UPS credentials (ups.json was deleted in step 1)
+   cf curl "/v3/service_instances/$(cf service btp-bookshop-db-ups --guid)/credentials" > ups.json
+   NEW_HOST=<promoted-instance-id>.hana.prod-us11.hanacloud.ondemand.com
+   NEW_DB_ID=<promoted-hana-instance-id>
+   jq --arg h "$NEW_HOST" --arg id "$NEW_DB_ID" '
+     .host = $h | .database_id = $id
+     | .url = (.url | sub("//[^:/]+"; "//" + $h))' ups.json > ups-us11.json
+   cf update-user-provided-service btp-bookshop-db-ups -p ups-us11.json
+   cf restart btp-bookshop-srv
+   rm ups.json ups-us11.json
+   ```
+
+   **Verify:**
+   ```sh
+   cf curl "/v3/service_instances/$(cf service btp-bookshop-db-ups --guid)/credentials" | jq -r .host   # us11 host
+   cf logs btp-bookshop-srv --recent             # no HANA connection errors
+   ```
+   Then open the us20 app and save a change in **Manage inventory**, to prove that the promoted database is writable from us20.
+
+   **Afterwards:**
+   - **Clean up:** when us10 is back, delete the old key there with `cf delete-service-key btp-bookshop-db third-region-key`. This only affects the old, detached database.
+   - **Re-protection:** creating the new secondary in us10 ([§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-us10-is-back-online)) doesn't change the primary, so the UPS stays on us11.
+   - **Failback:** a failback to us10 means repeating this step with the regions swapped.
+
 Operating notes:
 
 - **Every release:** deploy the primary first, so its db-deployer migrates the schema. Then deploy step 2 here with the same `mtar`.
 - **Shared data:** orders and inventory changes made here are written to the primary database, across regions.
-- **After a failover:** no redeploy is needed. Update the service to the promoted instance with `cf update-user-provided-service btp-bookshop-db-ups -p <new-creds.json>`, then run `cf restart btp-bookshop-srv`. You can keep the user and change only the endpoint ([§7.2](doc/multi-region-cap-app-setup.md#72-after-failover-option-a-same-user-new-endpoint-fastest)), or use a new service key on the promoted HDI container ([§7.3](doc/multi-region-cap-app-setup.md#73-after-failover-option-b-new-service-key-on-the-promoted-hdi-instance-clean)).
+- **After a failover:** no redeploy is needed. Update `btp-bookshop-db-ups` and restart srv (step 4). The same options are covered in detail in [§7.2](doc/multi-region-cap-app-setup.md#72-after-failover-option-a-same-user-new-endpoint-fastest) and [§7.3](doc/multi-region-cap-app-setup.md#73-after-failover-option-b-new-service-key-on-the-promoted-hdi-instance-clean).
 - **Background:** why `mta.yaml` declares the inactive service, and what still needs testing in a drill, are covered in [§7.5](doc/multi-region-cap-app-setup.md#75-deploy-btp-bookshop-in-the-third-subaccount-dr-upsmtaext).
 
 ## Undeploy
