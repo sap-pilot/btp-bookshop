@@ -90,7 +90,9 @@ The top bar shows the logged-in user as **`email (identity provider)`**, for exa
 
 ## Multi-region disaster recovery
 
-To run a standby copy in the paired BTP region, see [doc/multi-region-cap-app-setup.md](doc/multi-region-cap-app-setup.md). It covers:
+![Multi-region deployment: primary us10 (AWS US East), DR secondary us11 (AWS US West) receiving HANA Cloud replication, third region us20 (Azure US West) connected to the primary HANA through a user-provided service](doc/img/multi-region-arch.png)
+
+To run a standby copy in the paired BTP region (example: primary `us10`, DR `us11`, third region `us20`), see [doc/multi-region-cap-app-setup.md](doc/multi-region-cap-app-setup.md). It covers:
 
 - subaccount pairing and the HANA Cloud replica with a paired HDI container
 - deploying the secondary app without the db-deployer
@@ -105,11 +107,13 @@ To run a standby copy in the paired BTP region, see [doc/multi-region-cap-app-se
 - pairs the HDI container `btp-bookshop-db` with the primary's HDI container (`dr_setup.op: pair`)
 - keeps `btp-bookshop-srv` and `btp-bookshop` stopped (`no-start`) until a failover
 
+> **Switching regions:** `cf target` has no `-a` option and only switches org and space. To move to another region's CF API endpoint, run `cf login -a <api-endpoint>` again (add `--sso` for SSO users). The steps below do that whenever the region changes.
+
 Before using it, complete the one-time setup in the guide: subaccount pair, paired HANA Cloud replica, instance mapping and allowed connections ([§4.1–4.4](doc/multi-region-cap-app-setup.md#41-pair-the-subaccounts)). Then:
 
 1. **Get the primary HDI instance ID.** Run this in the current **primary** subaccount:
    ```sh
-   cf target -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+   cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
    cf service btp-bookshop-db --guid
    ```
 
@@ -121,7 +125,7 @@ Before using it, complete the one-time setup in the guide: subaccount pair, pair
 3. **Build and deploy to the DR subaccount.** Deploy only the srv and approuter modules: the db-deployer must not run there, because the content is replicated from the primary.
    ```sh
    npm run build
-   cf target -a https://api.cf.eu13.hana.ondemand.com -o <org> -s <space>
+   cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
    cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
      -m btp-bookshop-srv -m btp-bookshop
    ```
@@ -135,12 +139,12 @@ Before using it, complete the one-time setup in the guide: subaccount pair, pair
 Keep the two sides in step:
 
 - **Every release:** deploy the primary with `npm run bd` as usual, then repeat step 3 for the secondary. Schema and data changes reach the secondary only through replication.
-- **On failover:** promote HANA, then `btp-bookshop-db`, in the DR subaccount, then `cf start btp-bookshop-srv` and `cf start btp-bookshop` ([§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-eu10--dr-eu13)).
-- **After failover:** the roles swap. Use the extension in the **old primary** subaccount with the promoted instance's ID ([§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-eu10-is-back-online)).
+- **On failover:** promote HANA, then `btp-bookshop-db`, in the DR subaccount, then `cf start btp-bookshop-srv` and `cf start btp-bookshop` ([§5](doc/multi-region-cap-app-setup.md#5-failover-runbook-primary-us10--dr-us11)).
+- **After failover:** the roles swap. Use the extension in the **old primary** subaccount with the promoted instance's ID ([§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-us10-is-back-online)).
 
 ### Deploy to a third region with `dr-ups.mtaext`
 
-[`dr-ups.mtaext`](dr-ups.mtaext) deploys the **same** `mtar` in a third region or subaccount that is not part of the DR pair (for example `us10`). There, the app has no HANA database of its own: `btp-bookshop-srv` uses the **current primary's** HDI container through the existing user-provided service `btp-bookshop-db-ups`.
+[`dr-ups.mtaext`](dr-ups.mtaext) deploys the **same** `mtar` in a third region or subaccount that is not part of the DR pair (for example `us20`, Azure US West). There, the app has no HANA database of its own: `btp-bookshop-srv` uses the **current primary's** HDI container through the existing user-provided service `btp-bookshop-db-ups`.
 
 - `btp-bookshop-db` (HDI container) is set to `active: false`, so no container is created or bound.
 - `btp-bookshop-db-ups` (declared in `mta.yaml` as an inactive existing service) is set to `active: true` and bound to srv.
@@ -148,12 +152,12 @@ Keep the two sides in step:
 
 1. **Create the user-provided service once**, in the third subaccount's space. Use the credentials of a service key on the primary's `btp-bookshop-db` and the tag **`hana`**, which CAP uses to find the database ([§7](doc/multi-region-cap-app-setup.md#7-third-subaccount-connected-through-a-user-provided-service)):
    ```sh
-   # primary subaccount (eu10)
-   cf target -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+   # primary subaccount (us10)
+   cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
    cf create-service-key btp-bookshop-db third-region-key
    cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups.json
-   # third subaccount (us10)
-   cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+   # third subaccount (us20)
+   cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
    cf create-user-provided-service btp-bookshop-db-ups -p ups.json -t hana
    rm ups.json                                  # contains DB credentials
    ```
@@ -162,7 +166,7 @@ Keep the two sides in step:
 2. **Build and deploy** srv and the approuter only. The db-deployer is left out, because the schema and content come from the primary:
    ```sh
    npm run build
-   cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+   cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
    cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext \
      -m btp-bookshop-srv -m btp-bookshop
    ```

@@ -7,11 +7,11 @@
 | **Database** | SAP HANA Cloud with **multi-region disaster recovery**: an asynchronous, active-passive replica in the BTP-defined paired region [R9]. |
 | **Status** | Runbook draft, 2026-12-16. Steps marked **🔶 validate** go beyond what SAP documents. Prove them in a non-productive DR drill before you rely on them. |
 
-Example regions used throughout (AWS pair, see [R4]):
+Example regions used throughout (the AWS region pair `us10 ⇄ us11`, see [R4]):
 
-- **Primary:** `eu10` (Frankfurt), the *productive subaccount*.
-- **DR:** `eu13` (Milan), the *DR subaccount*.
-- **Third region:** `us10`. A separate subaccount that is not part of the pair. Its app (for example `btp-bookshop` itself, deployed with `dr-ups.mtaext`) uses the bookshop HDI container through the user-provided service `btp-bookshop-db-ups` (§7).
+- **Primary:** `us10` (AWS, US East, Virginia), the *productive subaccount*.
+- **DR:** `us11` (AWS, US West, Oregon), the *DR subaccount*.
+- **Third region:** `us20` (Azure, US West, Washington). A separate subaccount that is not part of the pair. Its app (for example `btp-bookshop` itself, deployed with `dr-ups.mtaext`) uses the bookshop HDI container through the user-provided service `btp-bookshop-db-ups` (§7).
 
 ---
 
@@ -21,7 +21,7 @@ Example regions used throughout (AWS pair, see [R4]):
 |---|---|
 | How do I protect the app against a regional outage? | Pair two subaccounts in a BTP region pair. Create a **paired HANA Cloud replica** and a **paired HDI container** in the DR subaccount. Deploy the same MTA there **without the db-deployer** and **without starting** the apps (§4) [R1]. |
 | How do I fail over when HANA Cloud fails over? | Promote the HANA replica, then promote the paired HDI instance (`dr_setup.op = promote`, `forced`). Then `cf start` the srv and approuter apps in the DR subaccount and send users to the DR URL (§5) [R1][R6][R10]. |
-| After failover, where can the new secondary be? | **Only in the paired region of the new primary.** Region pairs are fixed by SAP BTP, so for `eu13` that is `eu10`, the **old primary region** [R4]. |
+| After failover, where can the new secondary be? | **Only in the paired region of the new primary.** Region pairs are fixed by SAP BTP, so for `us11` that is `us10`, the **old primary region** [R4]. |
 | Can I reuse the old primary subaccount as the new secondary? | **Yes, and that's the recommended approach.** The subaccount pair stays in place, and SAP BTP doesn't keep "productive" and "DR" roles for paired subaccounts; your designations don't change on failover [R3]. |
 | Can I reuse the old primary **HANA instance / HDI container** as the new secondary? | **No.** After failover the instances are *detached*, and "detached instances cannot be re-paired". A pairing is immutable and is only created together with a **new** secondary instance. Deactivate the pairing, then create **new** paired instances in the old primary region (§6) [R6][R8][R9]. |
 | A third subaccount reads the primary HDI container through a user-provided service (UPS). How do I reconnect it after failover? | Update the UPS so it points at the **promoted** HANA instance, then restart the app. The quick option keeps the replicated DB user and only changes the endpoint. The clean option creates a **new service key** on the promoted HDI instance and puts those credentials into the UPS (§7). Before failover, allow the third region's egress IPs on the **replica's** allowed connections, because connection settings are not replicated [R9]. |
@@ -30,9 +30,13 @@ Example regions used throughout (AWS pair, see [R4]):
 
 ## 2. Architecture
 
+![Multi-region deployment: us10 primary, us11 DR secondary with HANA Cloud replication (solid arrow), us20 third region connected to the primary HANA through the UPS btp-bookshop-db-ups (dashed arrow)](img/multi-region-arch.png)
+
+The same setup as text:
+
 ```
             BTP region pair (fixed by SAP BTP)                               not paired
- ┌──────────── eu10: productive subaccount ────────────┐   ┌──────── eu13: DR subaccount ────────┐   ┌──── us10: 3rd subaccount ────┐
+ ┌──────────── us10: productive subaccount ────────────┐   ┌──────── us11: DR subaccount ────────┐   ┌──── us20: 3rd subaccount ────┐
  │ btp-bookshop (approuter) ─► btp-bookshop-srv        │   │ btp-bookshop  (stopped)             │   │ btp-bookshop-srv (dr-ups)    │
  │                                  │                  │   │ btp-bookshop-srv (stopped)          │   │   │                          │
  │ btp-bookshop-auth (xsuaa)        ▼                  │   │ btp-bookshop-auth (xsuaa)           │   │   ▼                          │
@@ -58,13 +62,18 @@ Example regions used throughout (AWS pair, see [R4]):
 
 ## 3. Prerequisites
 
-1. **Two subaccounts in a BTP-defined region pair**, in the same global account (see the table in [R4], for example `eu10 ⇄ eu13`, `us10 ⇄ us11`, `eu20 ⇄ eu22`).
+1. **Two subaccounts in a BTP-defined region pair**, in the same global account (see the table in [R4], for example `us10 ⇄ us11` as used here, `eu10 ⇄ eu13` or `eu20 ⇄ eu22`).
 2. **The same entitlements in both** [R1][R3]: SAP HANA Cloud (`hana-cloud`), SAP HANA Schemas & HDI Containers (`hana` / `hdi-shared`), Authorization & Trust Management (`xsuaa` / `application`), and Cloud Foundry runtime memory.
 3. **Primary HANA instance prerequisites:** the pairing fails if the primary uses storage auto-upsize or has snapshots. Plug-ins, an associated data lake and customer-managed keys aren't available in a multi-region DR setup [R9].
 4. **Roles:**
    - **Subaccount pair:** Global Account Administrator (or Viewer), plus Subaccount Administrator or Central Disaster Recovery Administrator on **both** subaccounts [R2].
    - **CF:** Space Developer in both spaces.
 5. **Tools:** `btp` CLI, `cf` CLI with the MultiApps plugin, `mbt`, and `jq` (for §7).
+6. **Switching regions with the cf CLI:** each region has its own CF API endpoint, and `cf target` can't change it: it has no `-a` option and only switches org and space. To work in another region, **log in again** against that region's endpoint:
+   ```sh
+   cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>   # add --sso for SSO / IAS users
+   ```
+   The commands in this guide therefore use `cf login -a …` whenever the region changes. Copy the exact endpoint from the subaccount overview in the cockpit. Some subaccounts run on extension landscapes, such as `https://api.cf.us10-001.hana.ondemand.com`.
 
 ---
 
@@ -76,8 +85,8 @@ With the btp CLI [R2]:
 
 ```sh
 btp create disaster-recovery/subaccount-pair \
-  --subaccount <eu10-subaccount-id> --with-subaccount <eu13-subaccount-id>
-btp get disaster-recovery/subaccount-pair --subaccount <eu10-subaccount-id>
+  --subaccount <us10-subaccount-id> --with-subaccount <us11-subaccount-id>
+btp get disaster-recovery/subaccount-pair --subaccount <us10-subaccount-id>
 ```
 
 Alternatively, in the SAP BTP cockpit: *global account → Disaster Recovery → Create*. The wizard shows which service instances in the productive subaccount aren't covered by DR [R2].
@@ -90,12 +99,12 @@ SAP recommends identical configurations in both subaccounts [R3]:
 - **CF org and space:** using the same names keeps the generated `xsappname` (`btp-bookshop-<org>-<space>`) and the app routes predictable.
 - **Role collections:** `xs-security.json` defines the role collection **`BookshopAdmin`**, so it is created automatically when the MTA is deployed in each subaccount. **User assignments are not replicated.** Map an IdP group to `BookshopAdmin` in both subaccounts (recommended), or assign the same users in both.
 
-### 4.3 Deploy the primary app (eu10)
+### 4.3 Deploy the primary app (us10)
 
 The primary deployment needs no DR-specific changes [R1]:
 
 ```sh
-cf login -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
 npm run bd                                       # mbt build + cf deploy (all modules, incl. db-deployer)
 ```
 
@@ -108,12 +117,12 @@ cf service btp-bookshop-db --guid                # primary HDI service instance 
 
 > The HANA Cloud instance itself isn't part of `mta.yaml`. It's created once, in HANA Cloud Central or with `cf create-service hana-cloud hana …`, and mapped to the CF space.
 
-### 4.4 Create the paired HANA Cloud replica (eu13)
+### 4.4 Create the paired HANA Cloud replica (us11)
 
 Create the replica in the DR subaccount, with the **same size** as the primary [R1][R8]:
 
 ```sh
-cf login -a https://api.cf.eu13.hana.ondemand.com -o <org> -s <space>
+cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
 cat > pair.json <<'EOF'
 {
   "data": { "memory": 16, "vcpu": 1, "storage": 80, "edition": "cloud", "systempassword": "<password>" },
@@ -127,13 +136,13 @@ cf service <hana-instance-name> --params         # dr_setup.dr_status: MultiRegi
 Then configure the replica's **region-specific settings**. They are not shared with the source, and you can set them before any failover [R9][R11]:
 
 - **Instance mapping:** map the replica to the DR subaccount or CF org/space, so HDI containers in the DR space are created on it.
-- **Allowed connections:** include the CF egress IPs of `eu13` **and of every external client**, such as the third region `us10` in §7.
+- **Allowed connections:** include the CF egress IPs of `us11` **and of every external client**, such as the third region `us20` in §7.
 - **Private link**, if you use it.
 - **Identity providers:** if the DR region uses a different X.509 CA or JWT/SAML issuer, create the extra provider on the **primary** while it is still writable, so it gets replicated [R11].
 
 Optional safety net: regularly create cloning-template backups of the primary into a Data Lake Files instance in the DR region. This is mandatory on SAP Cloud Infrastructure regions, where backups aren't replicated [R9].
 
-### 4.5 Deploy the secondary app (eu13)
+### 4.5 Deploy the secondary app (us11)
 
 Compared with the primary, the secondary deployment differs in three ways [R1]:
 
@@ -181,7 +190,7 @@ cf apps                                          # btp-bookshop, btp-bookshop-sr
 
 ### 4.6 Stable URL (optional, recommended)
 
-Without a custom domain, the app URL changes on failover, from `…cfapps.eu10.hana.ondemand.com` to `…cfapps.eu13.hana.ondemand.com`. To keep one URL:
+Without a custom domain, the app URL changes on failover, from `…cfapps.us10.hana.ondemand.com` to `…cfapps.us11.hana.ondemand.com`. To keep one URL:
 
 - **Custom domain:** register a custom domain (for example `bookshop.example.com`) in both regions with SAP Custom Domain Service, and switch the DNS CNAME on failover.
 - **Traffic manager:** alternatively, put a global traffic manager in front of both approuters. See the reference architectures [R13].
@@ -190,7 +199,7 @@ Also add the custom domain to the xsuaa `redirect-uris` in `mta.yaml`.
 
 ---
 
-## 5. Failover runbook (primary eu10 → DR eu13)
+## 5. Failover runbook (primary us10 → DR us11)
 
 Times are indicative only.
 
@@ -205,7 +214,7 @@ Times are indicative only.
 This avoids split-brain writes:
 
 ```sh
-cf target -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
 cf stop btp-bookshop; cf stop btp-bookshop-srv
 ```
 
@@ -214,7 +223,7 @@ cf stop btp-bookshop; cf stop btp-bookshop-srv
 Run these in the DR subaccount, HANA instance first, then the HDI instance [R1][R8]:
 
 ```sh
-cf target -a https://api.cf.eu13.hana.ondemand.com -o <org> -s <space>
+cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
 cf update-service <hana-instance-name> -c '{"dr_setup":{"op":"promote","values":["forced"]}}'
 cf service <hana-instance-name>                  # wait for "update succeeded"
 cf update-service btp-bookshop-db -c '{"dr_setup":{"op":"promote","values":["forced"]}}'
@@ -249,7 +258,7 @@ cf restage btp-bookshop-srv
 
 ### 5.5 Verify and switch users (T+20 min)
 
-1. Open `https://<org>-<space>-btp-bookshop.cfapps.eu13.hana.ondemand.com` and log in.
+1. Open `https://<org>-<space>-btp-bookshop.cfapps.us11.hana.ondemand.com` and log in.
 2. Check the user dialog for the `admin` role, and that the books and stock look right.
 3. In **Manage inventory**, save a test change, to prove the database is writable.
 4. Switch users over: update the DNS record of the custom domain or the traffic manager (§4.6), or publish the DR URL.
@@ -271,20 +280,20 @@ A forced failover may lose the last changes. You are responsible for finding and
 
 | Option | Possible? | Why |
 |---|---|---|
-| A new HANA/HDI secondary in **the old primary region (eu10)**, in the **old primary subaccount** | ✅ **Recommended** | `eu10` is the only paired region of `eu13` [R4]. The subaccount pair still exists, and BTP doesn't care which subaccount is "productive" [R3]. |
-| A new subaccount in eu10 | ✅ but more work | A subaccount can only be in one pair. You'd have to deactivate all instance pairs, delete the subaccount pair and create a new one [R2][R7]. |
-| Any other region (for example eu20) | ❌ | It isn't the BTP-defined pair of eu13 [R4]. |
+| A new HANA/HDI secondary in **the old primary region (us10)**, in the **old primary subaccount** | ✅ **Recommended** | `us10` is the only paired region of `us11` [R4]. The subaccount pair still exists, and BTP doesn't care which subaccount is "productive" [R3]. |
+| A new subaccount in us10 | ✅ but more work | A subaccount can only be in one pair. You'd have to deactivate all instance pairs, delete the subaccount pair and create a new one [R2][R7]. |
+| Any other region (for example us20) | ❌ | It isn't the BTP-defined pair of us11 [R4]. |
 | **Reuse the old primary HANA instance / HDI container** as the replica | ❌ | Detached instances can't be re-paired. A pairing is created only together with a new secondary instance [R6][R9]. |
 
 So **you can reuse the previous primary region and subaccount, but not its database instances**. The old primary HANA instance is useful only for data reconciliation (§5.6); delete it afterwards.
 
-### 6.2 Steps (once eu10 is back online)
+### 6.2 Steps (once us10 is back online)
 
-1. **Make sure the old primary app is stopped** (`cf stop btp-bookshop btp-bookshop-srv` in eu10). It must never write to the old database again.
+1. **Make sure the old primary app is stopped** (`cf stop btp-bookshop btp-bookshop-srv` in us10). It must never write to the old database again.
 
 2. **Deactivate the pairings.** Run this on either side; afterwards both instances are standalone and keep their data [R6][R8]:
    ```sh
-   # in eu13 (or eu10), HDI first, then HANA
+   # in us11 (or us10), HDI first, then HANA
    cf update-service btp-bookshop-db -c '{"dr_setup":{"op":"deactivate","values":[]}}'
    cf update-service <hana-instance-name> -c '{"dr_setup":{"op":"deactivate","values":[]}}'
    ```
@@ -292,25 +301,25 @@ So **you can reuse the previous primary region and subaccount, but not its datab
 
 3. **Reconcile the data** from the old primary (§5.6).
 
-4. **Clean up the old primary database in eu10.** Paired instances can't be deleted; after deactivation they can [R9].
+4. **Clean up the old primary database in us10.** Paired instances can't be deleted; after deactivation they can [R9].
    1. Delete the old HDI service instance. Its name, `btp-bookshop-db`, is needed again for the new paired instance:
       ```sh
-      cf target -a https://api.cf.eu10.hana.ondemand.com -o <org> -s <space>
+      cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
       cf unbind-service btp-bookshop-srv btp-bookshop-db
       cf delete-service btp-bookshop-db
       ```
-   2. Remove the old HANA instance's mapping to the eu10 space, then delete the instance (or keep it until reconciliation is done).
+   2. Remove the old HANA instance's mapping to the us10 space, then delete the instance (or keep it until reconciliation is done).
    3. Keep `btp-bookshop-auth`. Deleting it would also delete the `BookshopAdmin` role collection and its user assignments.
 
-5. **Create the new HANA replica in eu10**, paired with the **promoted eu13** instance. This is §4.4 with the roles swapped:
+5. **Create the new HANA replica in us10**, paired with the **promoted us11** instance. This is §4.4 with the roles swapped:
    ```sh
-   cf service <hana-instance-name> --guid        # in eu13: the new primary ID
-   # in eu10:
-   cf create-service hana-cloud hana <hana-instance-name> -c pair.json   # values: ["<eu13-hana-instance-id>"]
+   cf service <hana-instance-name> --guid        # in us11: the new primary ID
+   # in us10:
+   cf create-service hana-cloud hana <hana-instance-name> -c pair.json   # values: ["<us11-hana-instance-id>"]
    ```
-   Then map it to the eu10 space and set allowed connections (eu10 and third-region IPs).
+   Then map it to the us10 space and set allowed connections (us10 and third-region IPs).
 
-6. **Redeploy the app in eu10 as the secondary.** Use §4.5 with `<eu13-btp-bookshop-db-guid>` in `dr-secondary.local.mtaext`, `--no-start`, and without the db-deployer:
+6. **Redeploy the app in us10 as the secondary.** Use §4.5 with `<us11-btp-bookshop-db-guid>` in `dr-secondary.local.mtaext`, `--no-start`, and without the db-deployer:
    ```sh
    cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
      -m btp-bookshop-srv -m btp-bookshop
@@ -318,29 +327,29 @@ So **you can reuse the previous primary region and subaccount, but not its datab
    cf service btp-bookshop-db --params              # MultiRegionFailoverReady = True
    ```
 
-7. **From now on eu13 is the primary.** Deploy releases there with the full MTA, including the db-deployer, and to eu10 as the secondary.
+7. **From now on us11 is the primary.** Deploy releases there with the full MTA, including the db-deployer, and to us10 as the secondary.
 
-### 6.3 Failback to eu10 (optional)
+### 6.3 Failback to us10 (optional)
 
-A failback is the same procedure again, in the reverse direction: §5 from eu13 to eu10, then §6.2. Because the apps are identical in both regions, a failback isn't required [R12].
+A failback is the same procedure again, in the reverse direction: §5 from us11 to us10, then §6.2. Because the apps are identical in both regions, a failback isn't required [R12].
 
-If you do want eu10 as the primary again:
+If you do want us10 as the primary again:
 
 - Do it in a **planned window**.
-- Stop the eu13 apps first and wait until replication has caught up: `dr_status` is ready, and the replica's `M_SERVICE_REPLICATION_SECONDARY` view shows no lag [R11].
+- Stop the us11 apps first and wait until replication has caught up: `dr_status` is ready, and the replica's `M_SERVICE_REPLICATION_SECONDARY` view shows no lag [R11].
 - Then promote. With the apps stopped, the `forced` promotion loses nothing.
 
 ---
 
 ## 7. Third subaccount connected through a user-provided service
 
-**Scenario:** an app in a third subaccount (`us10`, not part of the pair) uses the bookshop data directly from the HDI container of the current primary. It can be `btp-bookshop` itself, deployed with `dr-ups.mtaext` (§7.5), or any other app. It uses a **user-provided service** (`btp-bookshop-db-ups`) whose credentials came from a service key on the primary `btp-bookshop-db`:
+**Scenario:** an app in a third subaccount (`us20`, not part of the pair) uses the bookshop data directly from the HDI container of the current primary. It can be `btp-bookshop` itself, deployed with `dr-ups.mtaext` (§7.5), or any other app. It uses a **user-provided service** (`btp-bookshop-db-ups`) whose credentials came from a service key on the primary `btp-bookshop-db`:
 
 ```sh
-# eu10 (primary), done once:
+# us10 (primary), done once:
 cf create-service-key btp-bookshop-db third-region-key
 cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups.json
-# us10:
+# us20:
 cf create-user-provided-service btp-bookshop-db-ups -p ups.json -t hana   # tag 'hana': CAP finds the DB binding by it
 # then deploy btp-bookshop with dr-ups.mtaext (§7.5), or bind any other app:
 #   cf bind-service <app> btp-bookshop-db-ups && cf restage <app>
@@ -357,9 +366,9 @@ So yes: **updating the UPS to the failover HDI container is the right approach.*
 
 ### 7.1 Before any failover (preparation)
 
-- **Allowed connections:** add the `us10` CF egress IPs to the allowed connections of **both** HANA instances. They are region-specific and **not replicated** [R9][R11].
+- **Allowed connections:** add the `us20` CF egress IPs to the allowed connections of **both** HANA instances. They are region-specific and **not replicated** [R9][R11].
 - **Don't point the UPS at the replica while replication is active.** Logon attempts fail on the read-only replica, can **lock the DB user**, and the lock then also breaks the connection to the primary. HDI broker credentials "can only be used after a failover" [R11].
-- **Keep the promoted endpoint ready:** in HANA Cloud Central (eu13), copy the replica's **SQL endpoint** (`<id>.hana.prod-eu13.hanacloud.ondemand.com:443`) and its instance ID, and keep both in the runbook.
+- **Keep the promoted endpoint ready:** in HANA Cloud Central (us11), copy the replica's **SQL endpoint** (`<id>.hana.prod-us11.hanacloud.ondemand.com:443`) and its instance ID, and keep both in the runbook.
 - **Client version:** with SAP HANA Client 2.28 or later, `siteType` defaults to `PRIMARY`. That's fine after promotion, but connecting to the replica earlier would need `SECONDARY` or `ANY` [R11].
 
 ### 7.2 After failover, option A: same user, new endpoint (fastest)
@@ -367,30 +376,30 @@ So yes: **updating the UPS to the failover HDI container is the right approach.*
 Update only the endpoint fields and keep the replicated user and password:
 
 ```sh
-NEW_HOST=<promoted-instance-id>.hana.prod-eu13.hanacloud.ondemand.com
+NEW_HOST=<promoted-instance-id>.hana.prod-us11.hanacloud.ondemand.com
 NEW_DB_ID=<promoted-hana-instance-id>
 jq --arg h "$NEW_HOST" --arg id "$NEW_DB_ID" '
   .host = $h | .database_id = $id
-  | .url = (.url | sub("//[^:/]+"; "//" + $h))' ups.json > ups-eu13.json
-cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
-cf update-user-provided-service btp-bookshop-db-ups -p ups-eu13.json   # replaces all credentials
+  | .url = (.url | sub("//[^:/]+"; "//" + $h))' ups.json > ups-us11.json
+cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
+cf update-user-provided-service btp-bookshop-db-ups -p ups-us11.json   # replaces all credentials
 cf restart btp-bookshop-srv                                            # apps read VCAP_SERVICES at start
 ```
 
 `cf update-user-provided-service -p` replaces **all** credentials, so always pass the complete JSON.
 
-**Caveat:** the DB user belongs to a service key of the **old** primary's HDI instance, and no service key in eu13 manages it. The HDI broker in eu13 can't rotate or delete it. Deleting the old key or instance in eu10 (§6.2 step 4) only affects the old, standalone database. 🔶 validate. Treat option A as the immediate fix and follow up with option B.
+**Caveat:** the DB user belongs to a service key of the **old** primary's HDI instance, and no service key in us11 manages it. The HDI broker in us11 can't rotate or delete it. Deleting the old key or instance in us10 (§6.2 step 4) only affects the old, standalone database. 🔶 validate. Treat option A as the immediate fix and follow up with option B.
 
 ### 7.3 After failover, option B: new service key on the promoted HDI instance (clean)
 
-This works once `btp-bookshop-db` in eu13 is promoted (§5.3):
+This works once `btp-bookshop-db` in us11 is promoted (§5.3):
 
 ```sh
-cf target -a https://api.cf.eu13.hana.ondemand.com -o <org> -s <space>
+cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
 cf create-service-key btp-bookshop-db third-region-key
-cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups-eu13.json
-cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
-cf update-user-provided-service btp-bookshop-db-ups -p ups-eu13.json
+cf service-key btp-bookshop-db third-region-key | sed -n '/{/,$p' | jq '.credentials' > ups-us11.json
+cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
+cf update-user-provided-service btp-bookshop-db-ups -p ups-us11.json
 cf restart btp-bookshop-srv
 ```
 
@@ -398,7 +407,7 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 
 ### 7.4 After re-protection and failback
 
-- **Re-protection (§6)** doesn't change the primary, so the UPS stays on eu13.
+- **Re-protection (§6)** doesn't change the primary, so the UPS stays on us11.
 - **Failback (§6.3)** means repeating §7.2 or §7.3 in the other direction.
 - Script the UPS switch (for example the `jq` command above, parameterized with the target region) so it's part of every DR drill.
 
@@ -428,7 +437,7 @@ The DB user is now a new one, managed by the current primary's HDI instance. If 
 
 ```sh
 npm run build                                     # same mtar as primary and secondary
-cf target -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
 cf service btp-bookshop-db-ups                    # must exist: type user-provided, tags: hana
 cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext \
   -m btp-bookshop-srv -m btp-bookshop
@@ -468,7 +477,7 @@ Then open the approuter URL (`cf app btp-bookshop`) and check that the shop list
 | 1 | Subaccount pair exists; `dr_status` `MultiRegionFailoverReady=True` on the HANA and HDI instances | Pairing works and replication is active [R6]. |
 | 2 | Secondary MTA deploy skips `btp-bookshop-db-deployer` and leaves the apps stopped | Prevents writes to the read-only replica [R1]. 🔶 validate the `-m` module selection. |
 | 3 | IdP group → `BookshopAdmin` mapping in both subaccounts | Admins can manage inventory right after failover. |
-| 4 | Allowed connections on both instances include eu10, eu13 and us10 egress IPs | Not replicated [R9]. |
+| 4 | Allowed connections on both instances include us10, us11 and us20 egress IPs | Not replicated [R9]. |
 | 5 | Primary HANA / HDI IDs and the replica SQL endpoint recorded in the runbook | Needed when the primary region is down. |
 | 6 | srv connects after promotion without a rebind | 🔶 validate (§5.4). |
 | 7 | UPS switch script (§7) tested; no logon attempts against the replica before failover | Avoids locked DB users [R11]. |
@@ -488,8 +497,8 @@ Then open the approuter URL (`cf app btp-bookshop`) and check that the shop list
 | Promote | DR | `cf update-service <name> -c '{"dr_setup":{"op":"promote","values":["forced"]}}'` (HANA, then HDI) |
 | Start app | DR | `cf start btp-bookshop-srv; cf start btp-bookshop` |
 | Deactivate pairing | either | `cf update-service <name> -c '{"dr_setup":{"op":"deactivate","values":[]}}'` |
-| Deploy third-region app | us10 | `cf deploy <mtar> -e dr-ups.mtaext -m btp-bookshop-srv -m btp-bookshop` |
-| Repoint third app | us10 | `cf update-user-provided-service btp-bookshop-db-ups -p <creds.json>; cf restart btp-bookshop-srv` |
+| Deploy third-region app | us20 | `cf deploy <mtar> -e dr-ups.mtaext -m btp-bookshop-srv -m btp-bookshop` |
+| Repoint third app | us20 | `cf update-user-provided-service btp-bookshop-db-ups -p <creds.json>; cf restart btp-bookshop-srv` |
 
 ---
 
