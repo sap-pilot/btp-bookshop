@@ -26,7 +26,7 @@ A minimal **single-tenant** version of the [capire/bookshop](https://github.com/
 | `srv/cat-service.*` | `CatalogService` (`/browse`, `/rest/browse`): browse books; `submitOrder` requires role `admin`. |
 | `srv/admin-service.*`, `srv/admin-constraints.cds` | `AdminService` (`/admin`, `/rest/admin`), role `admin`: CRUD on books, authors, genres, with input validation (stock ≥ 0, price 1–111, …). |
 | `srv/user-service.*` | `GET /rest/user/me`: the logged-in user, identity provider and roles for the user button. |
-| `app/vue/` | Vue UI: Catalog (all users) and Inventory (admins). Copied to `app/router/resources` at build time (`npm run build:ui`). |
+| `app/vue/` | Vue UI: Shop (all users) and Manage inventory (admins). Copied to `app/router/resources` at build time (`npm run build:ui`). |
 | `app/router/` | Approuter: login, central logout `/do/logout`, proxy to `srv-api`. |
 | `xs-security.json` | Scope `admin`, role template `Admin`, role collection `BookshopAdmin`. |
 | `mta.yaml` | Modules `btp-bookshop-srv`, `btp-bookshop-db-deployer`, `btp-bookshop` (approuter); services `xsuaa`, `hana hdi-shared`. |
@@ -35,14 +35,26 @@ A minimal **single-tenant** version of the [capire/bookshop](https://github.com/
 
 | | Any logged-in user | Admin (`BookshopAdmin`) |
 |---|---|---|
-| Browse / search catalog, see details and stock | ✓ | ✓ |
+| **Shop**: browse / search catalog, see details and stock | ✓ | ✓ |
 | Order a book (reduces stock, fails if stock is insufficient) | – | ✓ |
-| **Inventory** tab: edit stock (−, +, +10 or type a value) and price, Save per row | – | ✓ |
+| **Manage inventory** tab (see below) | – | ✓ |
 | User button (details dialog), Log off, Switch user | ✓ | ✓ |
 
 These rules are enforced in the CAP service (`@requires: 'admin'`); the UI only hides what the user cannot use.
 
 To let every logged-in user order (as in the original bookshop), change `@requires: 'admin'` on `submitOrder` in `srv/cat-service.cds` back to `'authenticated-user'`, and remove the `v-if="isAdmin"` from the order form in `app/vue/index.html`.
+
+### Manage inventory (admins)
+
+Users with the `admin` role see two tabs, **Shop** and **Manage inventory**, and an **admin** badge on the user button. The inventory tab is an editable table of all books, and it uses the `AdminService` REST API (`/rest/admin`):
+
+- **Edit:** change title, author, genre, stock, price or currency inline. Changed rows are highlighted; **Save** stores them (only the changed fields are sent) and **↺** discards the changes.
+- **Restock:** **+10** adds 10 to a book's stock and saves straight away.
+- **Add book:** fill in the last row and click **Add book**. The ID is assigned automatically by `srv/admin-service.js`.
+- **Delete:** **✕** deletes a book, after a confirmation.
+- **Filter:** filter by title or author, or show only books with low stock (< 5).
+
+The server validates every change, and errors appear under the row. The rules are in `srv/admin-constraints.cds`: price must be between 1 and 111, stock must be ≥ 0, and the author must exist. The shop list refreshes automatically after each change.
 
 ## Prerequisites
 
@@ -67,7 +79,7 @@ Then open the approuter URL (`cf app btp-bookshop`), e.g. `https://<org>-<space>
 
 ### Make a user admin
 
-In the BTP cockpit of the subaccount: *Security → Users → (user) → Assign Role Collection → `BookshopAdmin`*. The user has to log off and log in again to get a new token with the `admin` scope. The user dialog lists `admin` under *Roles*, and the top bar shows an **admin** badge and the **Inventory** tab.
+In the BTP cockpit of the subaccount: *Security → Users → (user) → Assign Role Collection → `BookshopAdmin`*. The user has to log off and log in again to get a new token with the `admin` scope. The user dialog lists `admin` under *Roles*, the user button shows an **admin** badge, and the **Manage inventory** tab appears.
 
 ## Current user, log off / switch user
 
@@ -93,7 +105,7 @@ Open <http://localhost:4004/vue/index.html> and log in with basic auth (empty pa
 
 | User | Roles | |
 |---|---|---|
-| `alice` | `admin` | Catalog + ordering + Inventory |
-| `bob` | – | Catalog only |
+| `alice` | `admin` | Shop + ordering + Manage inventory |
+| `bob` | – | Shop only |
 
 There's no approuter locally, so the log off buttons are hidden (to switch user, close the browser or use a private window).

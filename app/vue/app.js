@@ -10,11 +10,8 @@ createApp ({ setup() {
   const stars = [ '☆☆☆☆☆', '★☆☆☆☆', '★★☆☆☆', '★★★☆☆', '★★★★☆', '★★★★★' ]
   const books = ref([]), details = ref()
   const order = reactive({ quantity:1 })
-  const view = ref('catalog')            // 'catalog' | 'inventory'
-  const inventory = ref([])              // rows: { ID, title, author, stock, price, currency, _stock, _price, _msg, _failed }
   const user = ref(), userDialog = ref()
   const local = computed (() => user.value?.origin === 'mocked')
-  const isAdmin = computed (() => !!user.value?.roles?.includes('admin'))
   const userLabel = computed (() => {
     const u = user.value; if (!u) return ''
     return `${u.email || u.id}${u.origin ? ` (${u.origin})` : ''}`
@@ -23,19 +20,102 @@ createApp ({ setup() {
   // Current user incl. identity provider and roles, see srv/user-service.cds
   cds.connect.to ('/rest/user') .GET ('me()') .then (u => user.value = u) .catch (e => console.warn ('user info not available:', e.message))
 
-  const methods = {
+  // ---------------------------------------------------------------------------
+  // Inventory management (admins only)
+  // ---------------------------------------------------------------------------
+  const LOW_STOCK = 5
+  const FIELDS = ['title', 'author_ID', 'genre_ID', 'stock', 'price', 'currency_code']
+  const view = ref('shop')
+  const isAdmin = computed (() => !!user.value?.roles?.includes('admin'))
+  const newDraft = () => ({ title: '', author_ID: undefined, genre_ID: null, stock: 10, price: 10, currency_code: 'EUR' })
+  const inv = reactive({ rows: [], authors: [], genres: [], currencies: [], filter: '', lowOnly: false, msg: '', msgClass: '', draft: newDraft() })
+
+  const toRow = b => { const r = { ...b, price: Number(b.price), error: '', saving: false }; r._orig = pick(r); return r }
+  const pick = r => Object.fromEntries (FIELDS.map (f => [f, r[f] ?? null]))
+  const changes = r => Object.fromEntries (FIELDS.filter (f => (r[f] ?? null) !== r._orig[f]).map (f => [f, r[f] ?? null]))
+  const isDirty = r => Object.keys (changes(r)).length > 0
+  const say = (msg, ok = true) => { inv.msg = msg; inv.msgClass = ok ? 'succeeded' : 'failed' }
+  const authorName = id => inv.authors.find (a => a.ID === id)?.name ?? ''
+
+  const filteredRows = computed (() => {
+    const f = inv.filter.trim().toLowerCase()
+    return inv.rows.filter (r => (!inv.lowOnly || r.stock < LOW_STOCK) &&
+      (!f || r.title?.toLowerCase().includes(f) || authorName(r.author_ID).toLowerCase().includes(f)))
+  })
+
+  async function loadInventory() {
+    try {
+      const [rows, authors, genres, currencies] = await Promise.all ([
+        admin.GET (`Books?$select=${['ID', ...FIELDS]}&$orderby=ID`),
+        admin.GET (`Authors?$select=ID,name&$orderby=name`),
+        admin.GET (`Genres?$select=ID,name&$orderby=name`),
+        admin.GET (`Currencies?$select=code&$orderby=code`),
+      ])
+      Object.assign (inv, { rows: rows.map(toRow), authors, genres, currencies })
+      say (`Loaded ${rows.length} books`)
+    } catch (e) { say (e.message, false) }
+  }
+
+  /** Refresh the shop list (and the selected book) after inventory changes */
+  const refreshShop = async () => {
+    books.value = await GET (`ListOfBooks`)
+    if (details.value) {
+      const fresh = await GET (`Books/${details.value.ID}?$select=stock`).catch(() => undefined)
+      if (fresh) details.value.stock = fresh.stock; else details.value = undefined
+    }
+  }
+
+  async function saveRow (r) {
+    r.error = ''; r.saving = true
+    try {
+      const saved = await admin.PATCH (`Books/${r.ID}`, changes(r))
+      Object.assign (r, { price: Number(saved.price ?? r.price) }); r._orig = pick(r)
+      say (`Saved "${r.title}"`)
+      refreshShop()
+    } catch (e) { r.error = e.message; say (`Could not save book #${r.ID}`, false) }
+    finally { r.saving = false }
+  }
+
+  return { books, details, order, stars, user, userDialog, userLabel, local,
+    view, isAdmin, inv, filteredRows, LOW_STOCK, isDirty, loadInventory, saveRow,
+
+    openInventory() { view.value = 'inventory'; if (!inv.rows.length) loadInventory() },
+
+    resetRow (r) { Object.assign (r, r._orig); r.error = '' },
+
+    async restock (r, n) {
+      if (isDirty(r)) return say (`Save or discard the changes of "${r.title}" first`, false)
+      r.stock = (r.stock ?? 0) + n
+      await saveRow(r)
+    },
+
+    async deleteRow (r) {
+      if (!confirm (`Delete book #${r.ID} "${r.title}"?`)) return
+      try {
+        await admin.DELETE (`Books/${r.ID}`)
+        inv.rows = inv.rows.filter (x => x !== r)
+        say (`Deleted "${r.title}"`)
+        refreshShop()
+      } catch (e) { r.error = e.message; say (`Could not delete book #${r.ID}`, false) }
+    },
+
+    async addBook() {
+      const d = inv.draft; d.error = ''
+      if (!d.title?.trim() || !d.author_ID) return d.error = 'Title and author are required'
+      try {
+        const created = await admin.POST (`Books`, pick(d))
+        inv.rows.push (toRow ({ ...pick(d), ...created }))
+        say (`Added "${d.title}" as #${created.ID}`)
+        inv.draft = newDraft()
+        refreshShop()
+      } catch (e) { d.error = e.message }
+    },
 
     showUser() { userDialog.value.showModal() },
 
     /** Central logout via approuter (ends approuter + XSUAA/IdP session); switch=true goes straight back to login */
     logoff (switchUser) {
       location.href = '/do/logout' + (switchUser ? '?switch=1' : '')
-    },
-
-    show (v) {
-      view.value = v
-      if (v === 'inventory') methods.loadInventory()
-      else methods.fetch()
     },
 
     async fetch (terms) {
@@ -64,46 +144,7 @@ createApp ({ setup() {
         order.failed = e.message
       }
     },
-
-    // ---- Inventory (admin only) ------------------------------------------
-
-    async loadInventory (terms) {
-      let q = `ListOfBooks?$orderby=title`
-      if (terms) q += `&$search=${encodeURIComponent(terms)}`
-      const rows = await GET(q)
-      inventory.value = rows.map (b => ({ ...b, _stock: b.stock, _price: b.price }))
-    },
-
-    dirty (row) {
-      return Number(row._stock) !== row.stock || Number(row._price) !== Number(row.price)
-    },
-
-    /** PATCH /rest/admin/Books/<ID> { stock, price } — validated by srv/admin-constraints.cds */
-    async saveRow (row) {
-      row._msg = row._failed = undefined
-      try {
-        const stock = Number(row._stock), price = Number(row._price)
-        if (!Number.isInteger(stock)) throw new Error ('Stock must be a whole number')
-        const changes = {} // send only what changed, so unrelated constraints don't block a stock update
-        if (stock !== row.stock) changes.stock = stock
-        if (price !== Number(row.price)) changes.price = price
-        const res = await admin.PATCH (`Books/${row.ID}`, changes)
-        row.stock = res.stock ?? stock
-        row.price = res.price ?? price
-        row._stock = row.stock; row._price = row.price
-        row._msg = 'Saved'
-      } catch (e) {
-        row._failed = true
-        row._msg = e.message
-      }
-    },
-
-    adjust (row, delta) {
-      row._stock = Math.max (0, Number(row._stock || 0) + delta)
-    },
   }
-
-  return { books, details, order, stars, view, inventory, user, userDialog, userLabel, local, isAdmin, ...methods }
 
 }}) .mount('#app') .fetch() // initially fill list of books
 $('#app input[type=text]')?.focus()
