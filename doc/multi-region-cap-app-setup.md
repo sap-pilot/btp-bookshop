@@ -141,7 +141,7 @@ Compared with the primary, the secondary deployment differs in three ways [R1]:
 2. **Don't deploy `btp-bookshop-db-deployer`.** The content is already replicated, and the deployer would try to write to the read-only replica.
 3. **Keep the apps stopped**, to avoid unintended activation.
 
-Put the DR-specific settings into an MTA extension descriptor (keep it outside git, or template the ID), for example `dr-secondary.mtaext`:
+The DR-specific settings are in the MTA extension descriptor [`dr-secondary.mtaext`](../dr-secondary.mtaext) at the repo root. Before deploying, replace `<primary-hdi-service-instance-id>` with the GUID of `btp-bookshop-db` in the current primary subaccount. Don't commit the real GUID, because it changes with every failover and re-protection:
 
 ```yaml
 _schema-version: "3.3"

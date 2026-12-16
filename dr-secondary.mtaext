@@ -1,0 +1,32 @@
+# MTA extension for deploying btp-bookshop as the DR *secondary* in the paired
+# subaccount (see doc/multi-region-cap-app-setup.md, §4.5 and §6.2).
+#
+# - pairs the HDI container btp-bookshop-db with the primary HDI instance
+# - keeps srv and approuter stopped until failover (cf start after promotion)
+#
+# Replace <primary-hdi-service-instance-id> with the GUID of btp-bookshop-db in
+# the current primary subaccount (cf service btp-bookshop-db --guid) before
+# deploying. It changes after every failover / re-protection.
+#
+# Deploy without the db-deployer (content is replicated from the primary):
+#   cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.mtaext --no-start \
+#     -m btp-bookshop-srv -m btp-bookshop
+_schema-version: "3.3"
+ID: btp-bookshop.dr-secondary
+extends: btp-bookshop
+
+modules:
+  - name: btp-bookshop-srv
+    parameters:
+      no-start: true
+  - name: btp-bookshop
+    parameters:
+      no-start: true
+
+resources:
+  - name: btp-bookshop-db
+    parameters:
+      config:
+        dr_setup:
+          op: pair
+          values: ["<primary-hdi-service-instance-id>"]
