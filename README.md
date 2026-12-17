@@ -204,7 +204,7 @@ Use this when us10 is down, or for a DR drill. The failover is **one-way**: the 
      npm run bd                                  # mbt build + cf deploy (all modules)
      ```
    - ⚠️ **Don't** run a normal `cf deploy` or `npm run bd` against us10 any more. It would start the old apps against the old, detached database.
-   - **Re-protect** instead: once us10 is back, follow [§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-us10-is-back-online). It deactivates the old pairing, reconciles lost changes ([§5.6](doc/multi-region-cap-app-setup.md#56-reconcile-data-when-the-old-primary-is-readable-again)), creates a new replica in us10 paired with us11, and redeploys us10 with `dr-secondary.local.mtaext` and the us11 `btp-bookshop-db` ID.
+   - **Re-protect** instead: once us10 is back, follow [§6.2](doc/multi-region-cap-app-setup.md#62-steps-once-us10-is-back-online). It deactivates the old pairing **from us11 and waits until that has finished** (otherwise the us10 redeploy fails with `has been paired`; see the troubleshooting note in step 7), reconciles lost changes ([§5.6](doc/multi-region-cap-app-setup.md#56-reconcile-data-when-the-old-primary-is-readable-again)), creates a new replica in us10 paired with us11, and redeploys us10 with `dr-secondary.local.mtaext` and the us11 `btp-bookshop-db` ID.
 
 ### Deploy to a third region with `dr-ups.mtaext`
 

@@ -291,17 +291,29 @@ So **you can reuse the previous primary region and subaccount, but not its datab
 
 1. **Make sure the old primary app is stopped** (`cf stop btp-bookshop btp-bookshop-srv` in us10). It must never write to the old database again.
 
-2. **Deactivate the pairings.** Run this on either side; afterwards both instances are standalone and keep their data [R6][R8]:
+2. **Deactivate the pairings, and wait for each to finish.** Run this in **us11**, the side you'll keep. Promotion only *detaches* a pair; until it's deactivated, the promoted instance can't be the primary of a new pair (the redeploy in step 7 fails with `has been paired`). Afterwards both instances are standalone and keep their data [R6][R8]. `cf update-service` returns at once and the work runs in the background, so poll the last operation before moving on:
    ```sh
-   # in us11 (or us10), HDI first, then HANA
+   cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+   # HDI first, then HANA
    cf update-service btp-bookshop-db -c '{"dr_setup":{"op":"deactivate","values":[]}}'
+   until cf service btp-bookshop-db | grep -Eq 'update (succeeded|failed)'; do sleep 15; done
    cf update-service <hana-instance-name> -c '{"dr_setup":{"op":"deactivate","values":[]}}'
+   until cf service <hana-instance-name> | grep -Eq 'update (succeeded|failed)'; do sleep 30; done
    ```
-   Unpairing only works when both instances are running [R9]. If the old primary can't be started, contact SAP support.
+   Unpairing only works when both instances are running [R9]. If the old primary can't be started, or an update ends in `update failed`, contact SAP support before deleting anything.
 
-3. **Reconcile the data** from the old primary (§5.6).
+3. **Verify the deactivation on both sides** before any cleanup:
+   ```sh
+   # in us11, then again in us10
+   cf service btp-bookshop-db                 # last operation: update succeeded
+   cf service btp-bookshop-db --params        # dr_setup no longer shows a pair / dr_status
+   cf service <hana-instance-name> --params
+   ```
+   🔶 The exact `--params` layout after deactivation isn't validated here; what matters is that no pairing is reported. Don't go on while either side still shows the pair: deleting the us10 instance now can leave a stale pair record on the us11 instance, which only SAP support can clear.
 
-4. **Clean up the old primary database in us10.** Paired instances can't be deleted; after deactivation they can [R9].
+4. **Reconcile the data** from the old primary (§5.6).
+
+5. **Clean up the old primary database in us10.** Paired instances can't be deleted; after deactivation they can [R9].
    1. Delete the old HDI service instance. Its name, `btp-bookshop-db`, is needed again for the new paired instance:
       ```sh
       cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
@@ -311,7 +323,7 @@ So **you can reuse the previous primary region and subaccount, but not its datab
    2. Remove the old HANA instance's mapping to the us10 space, then delete the instance (or keep it until reconciliation is done).
    3. Keep `btp-bookshop-auth`. Deleting it would also delete the `BookshopAdmin` role collection and its user assignments.
 
-5. **Create the new HANA replica in us10**, paired with the **promoted us11** instance. This is §4.4 with the roles swapped:
+6. **Create the new HANA replica in us10**, paired with the **promoted us11** instance. This is §4.4 with the roles swapped:
    ```sh
    cf service <hana-instance-name> --guid        # in us11: the new primary ID
    # in us10:
@@ -319,7 +331,7 @@ So **you can reuse the previous primary region and subaccount, but not its datab
    ```
    Then map it to the us10 space and set allowed connections (us10 and third-region IPs).
 
-6. **Redeploy the app in us10 as the secondary.** Use §4.5 with `<us11-btp-bookshop-db-guid>` in `dr-secondary.local.mtaext`, `--no-start`, and without the db-deployer:
+7. **Redeploy the app in us10 as the secondary.** Use §4.5 with `<us11-btp-bookshop-db-guid>` in `dr-secondary.local.mtaext`, `--no-start`, and without the db-deployer:
    ```sh
    cf deploy mta_archives/btp-bookshop.mtar -e dr-secondary.local.mtaext --no-start \
      -m btp-bookshop-srv -m btp-bookshop
@@ -327,7 +339,21 @@ So **you can reuse the previous primary region and subaccount, but not its datab
    cf service btp-bookshop-db --params              # MultiRegionFailoverReady = True
    ```
 
-7. **From now on us11 is the primary.** Deploy releases there with the full MTA, including the db-deployer, and to us10 as the secondary.
+   **Troubleshooting: `CDR generic validations failed: service instance <guid> has been paired; it can not be used to create a instance pair`.** The `<guid>` is the us11 instance (check with `cf service btp-bookshop-db --guid` in us11); it still holds the old pair. The usual causes are a skipped or unfinished step 2 (deactivated only HANA, or the update was still running) or the us10 instance being deleted before the deactivation finished. Fix:
+   ```sh
+   # 1. us11: deactivate the HDI pair and wait, then check --params (steps 2-3)
+   cf update-service btp-bookshop-db -c '{"dr_setup":{"op":"deactivate","values":[]}}'
+   until cf service btp-bookshop-db | grep -Eq 'update (succeeded|failed)'; do sleep 15; done
+   cf service btp-bookshop-db --params
+   # 2. us10: abort the failed deploy and remove a half-created instance, if any
+   cf deploy -i <operation-id> -a abort
+   cf services                                      # btp-bookshop-db "create failed"?
+   cf delete-service btp-bookshop-db -f
+   # 3. us10: run the deploy of step 7 again
+   ```
+   If the deactivation fails because the us10 partner no longer exists, or `--params` shows no pair and the deploy still fails, the pair record is stale on the SAP side. Open an SAP support ticket with the instance GUID and the CDR request IDs from the deploy log.
+
+8. **From now on us11 is the primary.** Deploy releases there with the full MTA, including the db-deployer, and to us10 as the secondary.
 
 ### 6.3 Failback to us10 (optional)
 
@@ -388,7 +414,7 @@ cf restart btp-bookshop-srv                                            # apps re
 
 `cf update-user-provided-service -p` replaces **all** credentials, so always pass the complete JSON.
 
-**Caveat:** the DB user belongs to a service key of the **old** primary's HDI instance, and no service key in us11 manages it. The HDI broker in us11 can't rotate or delete it. Deleting the old key or instance in us10 (§6.2 step 4) only affects the old, standalone database. 🔶 validate. Treat option A as the immediate fix and follow up with option B.
+**Caveat:** the DB user belongs to a service key of the **old** primary's HDI instance, and no service key in us11 manages it. The HDI broker in us11 can't rotate or delete it. Deleting the old key or instance in us10 (§6.2 step 5) only affects the old, standalone database. 🔶 validate. Treat option A as the immediate fix and follow up with option B.
 
 ### 7.3 After failover, option B: new service key on the promoted HDI instance (clean)
 
