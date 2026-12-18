@@ -21,6 +21,7 @@ Example regions used throughout (the AWS region pair `us10 ⇄ us11`, see [R4]):
 |---|---|
 | How do I protect the app against a regional outage? | Pair two subaccounts in a BTP region pair. Create a **paired HANA Cloud replica** and a **paired HDI container** in the DR subaccount. Deploy the same MTA there **without the db-deployer** and **without starting** the apps (§4) [R1]. |
 | How do I fail over when HANA Cloud fails over? | Promote the HANA replica, then promote the paired HDI instance (`dr_setup.op = promote`, `forced`). Then `cf start` the srv and approuter apps in the DR subaccount and send users to the DR URL (§5) [R1][R6][R10]. |
+| Do I need standby apps in the DR subaccount? | **No**, if users only use us10 and a third region whose app follows the database through a UPS. You still need the **paired HDI instance** in us11 for failover, re-protect and releases; only the stopped apps can be skipped (§4.7). |
 | After failover, where can the new secondary be? | **Only in the paired region of the new primary.** Region pairs are fixed by SAP BTP, so for `us11` that is `us10`, the **old primary region** [R4]. |
 | Can I reuse the old primary subaccount as the new secondary? | **Yes, and that's the recommended approach.** The subaccount pair stays in place, and SAP BTP doesn't keep "productive" and "DR" roles for paired subaccounts; your designations don't change on failover [R3]. |
 | Can I reuse the old primary **HANA instance / HDI container** as the new secondary? | **No.** After failover the instances are *detached*, and "detached instances cannot be re-paired". A pairing is immutable and is only created together with a **new** secondary instance. Deactivate the pairing, then create **new** paired instances in the old primary region (§6) [R6][R8][R9]. |
@@ -196,6 +197,63 @@ Without a custom domain, the app URL changes on failover, from `…cfapps.us10.h
 - **Traffic manager:** alternatively, put a global traffic manager in front of both approuters. See the reference architectures [R13].
 
 Also add the custom domain to the xsuaa `redirect-uris` in `mta.yaml`.
+
+### 4.7 Variant: secondary database only (no standby apps in us11)
+
+✅ Validated in a DR drill (2026-12-18): failover, repoint the us20 UPS, re-protect into us10.
+
+Use this variant when users only ever use the app in **us10 and us20**, and us20 follows the database through `btp-bookshop-db-ups` (§7). After a failover, us20 switches to the us11 database and keeps serving users, so standby apps in us11 are never started.
+
+The §4.5 deploy does two separate things. In this variant you keep the first and skip the second:
+
+| Part of §4.5 | In this variant | Why |
+|---|---|---|
+| Paired HDI instance `btp-bookshop-db` in us11 | **Required** | HANA replication copies the container's schema and data, but only a paired HDI instance makes a us11 service instance own that container. Without it: no re-protect (the us10 `dr-secondary.local.mtaext` deploy needs the us11 `btp-bookshop-db` GUID to pair with), no db-deployer while us11 is the primary, and only §7.2 option A for the us20 UPS (unmanaged credentials) instead of §7.3 option B. |
+| Stopped srv and approuter apps (and `btp-bookshop-auth`) in us11 | **Skipped** | Only a standby; users go to us10 or us20. |
+
+#### Setup: create only the HDI pair in us11
+
+After §4.4 (the us11 HANA replica exists, is mapped to the us11 space and shows `MultiRegionFailoverReady = True`), create the paired HDI instance directly, without the MTA:
+
+```sh
+cf login -a https://api.cf.us10.hana.ondemand.com -o <org> -s <space>
+cf service btp-bookshop-db --guid                # the primary HDI ID
+
+cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+cf create-service hana hdi-shared btp-bookshop-db \
+  -c '{"dr_setup":{"op":"pair","values":["<us10-btp-bookshop-db-guid>"]}}'
+until cf service btp-bookshop-db | grep -Eq 'create (succeeded|failed)'; do sleep 15; done
+cf service btp-bookshop-db --params              # dr_setup.dr_status: MultiRegionFailoverReady = True
+```
+
+This passes the same parameters that `dr-secondary.local.mtaext` would. Releases need nothing in us11: the db-deployer runs in us10 and replication carries the changes.
+
+#### Failover (instead of §5.4–§5.5)
+
+1. §5.1–§5.3 unchanged: decide, stop the us10 apps if reachable, promote the us11 HANA instance, then `btp-bookshop-db`.
+2. **Don't start any apps in us11.** There are none.
+3. Repoint the us20 UPS with a new service key on the promoted us11 instance (§7.3, option B) and restart `btp-bookshop-srv` in us20. Users carry on in us20.
+4. Check the HANA settings that aren't replicated (instance mapping, allowed connections including the us20 egress IPs, private link), as in §5.3.
+
+#### Releases while us11 is the primary
+
+Deploy only the db-deployer to us11, then the app to us20 with the same `mtar`:
+
+```sh
+cf login -a https://api.cf.us11.hana.ondemand.com -o <org> -s <space>
+cf deploy mta_archives/btp-bookshop.mtar -m btp-bookshop-db-deployer
+# also creates btp-bookshop-auth in us11; harmless, no app uses it
+
+cf login -a https://api.cf.us20.hana.ondemand.com -o <org> -s <space>
+cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext -m btp-bookshop-srv -m btp-bookshop
+```
+
+#### Re-protect into us10 (§6.2, unchanged)
+
+Follow §6.2 as written: deactivate the old pairs from us11 and wait, verify, delete the orphaned us10 `btp-bookshop-db`, create the new us10 HANA replica, then deploy us10 with `dr-secondary.local.mtaext` and the **us11** `btp-bookshop-db` GUID. That creates the new paired HDI instance in us10 and the us10 apps, stopped.
+
+- **Users on us10 while us11 is still the primary?** Start the us10 apps only after a failback (§6.3). Until then us10 holds a read-only replica.
+- **Failback to us10** (§6.3): promote the us10 HANA instance and `btp-bookshop-db`, `cf start` the us10 apps, and repoint the us20 UPS back to us10 (§7.3 in the other direction). No redeploy is needed: the us10 apps are already bound to the promoted container. Then re-protect us11: deactivate the pairs from us10 and wait (§6.2 steps 2–3, roles swapped), delete the orphaned us11 `btp-bookshop-db` (its name is needed again), create a new us11 HANA replica (§4.4), and repeat the HDI-only setup above, paired with the us10 `btp-bookshop-db` GUID.
 
 ---
 
@@ -519,6 +577,8 @@ Then open the approuter URL (`cf app btp-bookshop`) and check that the shop list
 | Pair subaccounts | btp CLI | `btp create disaster-recovery/subaccount-pair --subaccount <prod> --with-subaccount <dr>` |
 | Create HANA replica | DR | `cf create-service hana-cloud hana <name> -c '{"data":{…},"dr_setup":{"op":"pair","values":["<primary-hana-id>"]}}'` |
 | Deploy secondary | DR | `cf deploy <mtar> -e dr-secondary.local.mtaext --no-start -m btp-bookshop-srv -m btp-bookshop` |
+| HDI pair only (§4.7) | DR | `cf create-service hana hdi-shared btp-bookshop-db -c '{"dr_setup":{"op":"pair","values":["<primary-hdi-guid>"]}}'` |
+| Release, DB only (§4.7) | us11 as primary | `cf deploy <mtar> -m btp-bookshop-db-deployer` |
 | Pair status | DR | `cf service <name> --params` |
 | Promote | DR | `cf update-service <name> -c '{"dr_setup":{"op":"promote","values":["forced"]}}'` (HANA, then HDI) |
 | Start app | DR | `cf start btp-bookshop-srv; cf start btp-bookshop` |

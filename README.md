@@ -90,6 +90,7 @@ To run a standby copy in the paired BTP region (example: primary `us10`, DR `us1
 - the failover runbook, and creating a new secondary afterwards
 - reconnecting an app in a third subaccount that uses a user-provided service
 - deploying this app in a third subaccount on the primary's database through the existing user-provided service `btp-bookshop-db-ups`, using [`dr-ups.mtaext`](dr-ups.mtaext) (§7.5)
+- a variant without standby apps in us11, when users only use us10 and us20: create only the paired HDI instance there ([§4.7](doc/multi-region-cap-app-setup.md#47-variant-secondary-database-only-no-standby-apps-in-us11))
 
 ### Deploy the DR secondary with `dr-secondary.mtaext`
 
