@@ -59,7 +59,7 @@ After stage 5 us11 holds the obsolete instances: clean them up (stage 3 with the
 
 ## 4. Stages in detail
 
-Every stage below shows the **common** commands first, then a table with the **additional** commands for option A and option B where they differ.
+Every stage below shows the **common** commands first, then the **additional** commands for option A and option B where they differ.
 
 ### Before you start
 
@@ -128,9 +128,7 @@ cf service hana-cloud --params                  # dr_setup.dr_status: MultiRegio
 
 Then, in SAP HANA Cloud Central, map the us11 replica to the us11 space (so HDI containers there are created on it), and set its allowed connections and private link.
 
-<table>
-<tr><th>A · Service binding</th><th>B · UPS</th></tr>
-<tr valign="top"><td>
+#### Option A · service binding
 
 Deploy the CAP app **and** the paired `-db` in us11, apps stopped, without the db-deployer (its content is replicated):
 
@@ -146,7 +144,7 @@ cf apps                               # both apps stopped
 
 Map the IdP group to `BookshopAdmin` in us11 as in us10. Every later release goes to us10 with `npm run bd` and to us11 with the command above.
 
-</td><td>
+#### Option B · UPS
 
 1. Paired `-db` only in us11 (no apps):
 
@@ -185,8 +183,6 @@ cf deploy mta_archives/btp-bookshop.mtar -e dr-ups.mtaext \
 
 Keep `hana-creds.json` (outside the repo): stages 2 and 5 reuse it.
 
-</td></tr>
-</table>
 
 ### 4.2 Stage 2: Failover
 
@@ -208,9 +204,7 @@ until cf service btp-bookshop-db | grep -Eq 'update (succeeded|failed)'; do slee
 
 `forced` doesn't wait for the replica to catch up: changes not yet replicated are lost. If either promotion fails, stop here. After the promotion the pairs are **detached** (no longer replicating). Check the us11 instance mapping, allowed connections and private link in SAP HANA Cloud Central, and re-enable HA, NZDO or ECN if you need them.
 
-<table>
-<tr><th>A · Service binding</th><th>B · UPS</th></tr>
-<tr valign="top"><td>
+#### Option A · service binding
 
 Start the CAP apps in us11, srv first:
 
@@ -230,7 +224,7 @@ cf restage btp-bookshop-srv
 
 Switch users to the us11 URL (or the custom domain's DNS).
 
-</td><td>
+#### Option B · UPS
 
 1. Make sure the us11 HANA instance allows the us20 egress IPs (or all IPs) in SAP HANA Cloud Central: settings aren't replicated.
 
@@ -253,10 +247,7 @@ bo create-ups hana-creds-us11.json --postfix '-ups' --tags 'hana,database,relati
 bo restage-apps "*-srv"
 ```
 
-Note: No apps are started in us11; users keep using us20.<br />
-The DB user and password in `hana-creds.json` keep working because the user store is replicated.
-</td></tr>
-</table>
+Note: No apps are started in us11; users keep using us20. The DB user and password in `hana-creds.json` keep working because the user store is replicated.
 
 ### 4.3 Stage 3: Cleanup (us10 is back online)
 
@@ -343,9 +334,7 @@ cf bind-service btp-bookshop-srv btp-bookshop-db
 
 Check the us10 instance mapping, allowed connections and private link in SAP HANA Cloud Central. Instead of binding by hand you can also run `npm run bd` in us10: it binds, runs the db-deployer and starts the apps.
 
-<table>
-<tr><th>A · Service binding</th><th>B · UPS</th></tr>
-<tr valign="top"><td>
+#### Option A · service binding
 
 Start the us10 apps:
 
@@ -356,7 +345,7 @@ cf start btp-bookshop
 
 Switch users back to the us10 URL. From now on release us10 with `npm run bd`.
 
-</td><td>
+#### Option B · UPS
 
 1. Start the us10 apps, if you run any there (`cf restage btp-bookshop-srv`, `cf start btp-bookshop`).
 
@@ -377,8 +366,6 @@ cf start btp-bookshop   # approuter in us20
 
 `hana-creds.json` still has the us10 domain; only the database ID changes, because the us10 HANA instance is new. Compare the host with the SQL endpoint of the new instance in SAP HANA Cloud Central, in case its domain differs.
 
-</td></tr>
-</table>
 
 **Back to stage 1.** us11 now holds detached, obsolete instances. Clean them up as in stage 3 with the roles swapped (deactivate from us10 and wait, delete the us11 `-db` and HANA instance), then run stage 1 to create a new us11 secondary paired with the us10 instances.
 
